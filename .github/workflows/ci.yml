@@ -37,12 +37,30 @@ jobs:
       - run: cargo build --locked --release
       - name: Smoke test
         run: ./target/release/aethryon.exe
+      - name: Render snapshots (light, dark, high contrast)
+        shell: pwsh
+        run: |
+          $p = Start-Process ./target/release/aethryon-gallery.exe -ArgumentList '--snapshot','snapshots' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Accessibility smoke test
+        shell: pwsh
+        run: ./scripts/uia-smoke.ps1
+      - name: Measure startup and memory (CI runner, not reference hardware)
+        shell: pwsh
+        run: |
+          foreach ($i in 1..5) {
+            $p = Start-Process ./target/release/aethryon-gallery.exe -ArgumentList '--measure',"m$i.txt" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+            Get-Content "m$i.txt" | Tee-Object -FilePath measurements.txt -Append
+          }
       - name: Package
         shell: bash
         run: |
           mkdir dist
-          cp target/release/aethryon.exe dist/
-          cd dist && sha256sum aethryon.exe > SHA256SUMS.txt
+          cp target/release/aethryon.exe target/release/aethryon-gallery.exe dist/
+          cp LICENSE NOTICE THIRD_PARTY_LICENSES.txt measurements.txt dist/
+          cp -r snapshots dist/
+          cd dist && sha256sum *.exe > SHA256SUMS.txt
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: aethryon-windows-x64

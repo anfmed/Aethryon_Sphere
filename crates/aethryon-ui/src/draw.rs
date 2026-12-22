@@ -1,0 +1,68 @@
+use crate::theme::Color;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    pub fn inset(&self, dx: f32, dy: f32) -> Self {
+        Self::new(
+            self.x + dx,
+            self.y + dy,
+            self.w - 2.0 * dx,
+            self.h - 2.0 * dy,
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    Fill {
+        rect: Rect,
+        radius: f32,
+        color: Color,
+    },
+    Stroke {
+        rect: Rect,
+        radius: f32,
+        color: Color,
+        width: f32,
+    },
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+        color: Color,
+        width: f32,
+    },
+    /// Single line, vertically centred, clipped to `rect`.
+    Text {
+        rect: Rect,
+        text: String,
+        color: Color,
+        size: f32,
+        bold: bool,
+        centered: bool,
+    },
+    /// Editable text. `caret` and `anchor` are byte offsets; the range between is selected.
+    Field {
+        rect: Rect,
+        text: String,
+        color: Color,
+        selection: Color,
+        on_selection: Color,
+        caret: Option<usize>,
+        anchor: usize,
+    },
+}

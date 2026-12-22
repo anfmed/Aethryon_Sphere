@@ -1,0 +1,182 @@
+[
+    Fill {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 200.0,
+        },
+        radius: 0.0,
+        color: Color(
+            244,
+            246,
+            248,
+        ),
+    },
+    Fill {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 32.0,
+        },
+        radius: 6.0,
+        color: Color(
+            255,
+            255,
+            255,
+        ),
+    },
+    Stroke {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 32.0,
+        },
+        radius: 6.0,
+        color: Color(
+            118,
+            128,
+            140,
+        ),
+        width: 1.0,
+    },
+    Text {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 32.0,
+        },
+        text: "One",
+        color: Color(
+            22,
+            27,
+            34,
+        ),
+        size: 14.0,
+        bold: false,
+        centered: true,
+    },
+    Text {
+        rect: Rect {
+            x: 0.0,
+            y: 40.0,
+            w: 100.0,
+            h: 32.0,
+        },
+        text: "text",
+        color: Color(
+            82,
+            91,
+            102,
+        ),
+        size: 14.0,
+        bold: false,
+        centered: false,
+    },
+    Fill {
+        rect: Rect {
+            x: 8.0,
+            y: 93.0,
+            w: 100.0,
+            h: 6.0,
+        },
+        radius: 3.0,
+        color: Color(
+            118,
+            128,
+            140,
+        ),
+    },
+    Fill {
+        rect: Rect {
+            x: 8.0,
+            y: 93.0,
+            w: 50.0,
+            h: 6.0,
+        },
+        radius: 3.0,
+        color: Color(
+            0,
+            103,
+            112,
+        ),
+    },
+    Fill {
+        rect: Rect {
+            x: 50.0,
+            y: 88.0,
+            w: 16.0,
+            h: 16.0,
+        },
+        radius: 8.0,
+        color: Color(
+            0,
+            103,
+            112,
+        ),
+    },
+    Stroke {
+        rect: Rect {
+            x: 50.0,
+            y: 88.0,
+            w: 16.0,
+            h: 16.0,
+        },
+        radius: 8.0,
+        color: Color(
+            22,
+            27,
+            34,
+        ),
+        width: 1.0,
+    },
+    Fill {
+        rect: Rect {
+            x: 0.0,
+            y: 120.0,
+            w: 100.0,
+            h: 32.0,
+        },
+        radius: 6.0,
+        color: Color(
+            255,
+            255,
+            255,
+        ),
+    },
+    Stroke {
+        rect: Rect {
+            x: 0.0,
+            y: 120.0,
+            w: 100.0,
+            h: 32.0,
+        },
+        radius: 6.0,
+        color: Color(
+            118,
+            128,
+            140,
+        ),
+        width: 1.0,
+    },
+    Text {
+        rect: Rect {
+            x: 0.0,
+            y: 120.0,
+            w: 100.0,
+            h: 32.0,
+        },
+        text: "Off",
+        color: Color(
+            82,
+            91,
+            102,
+        ),
+        size: 14.0,
+        bold: false,
+        centered: true,
+    },
+]

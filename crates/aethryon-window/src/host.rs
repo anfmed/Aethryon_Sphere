@@ -1,0 +1,468 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use accesskit::{ActionData, ActionRequest, TreeUpdate};
+use accesskit_windows::SubclassingAdapter;
+use aethryon_platform::{Appearance, system_color};
+use aethryon_ui::theme::{self, BODY, Color, SPACE, Theme};
+use aethryon_ui::{Action, Key, Kind, TextBuffer, Ui};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Result, w};
+
+use crate::access::{Activation, Requests, WM_ACCESS, tree};
+use crate::clipboard;
+use crate::render::Renderer;
+
+/// What the host should do after an application handled an event.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Response {
+    Redraw,
+    Quit,
+}
+
+pub trait App {
+    fn build(&self, ui: &mut Ui, width: f32, height: f32);
+    fn handle(&mut self, action: Action) -> Response;
+    /// Right click, in device-independent pixels.
+    fn context(&mut self, _x: f32, _y: f32) {}
+    /// A theme forced by the user; `None` follows Windows.
+    fn theme(&self) -> Option<Theme> {
+        None
+    }
+}
+
+pub struct Options {
+    pub title: String,
+    pub width: i32,
+    pub height: i32,
+    /// Called once, after the first frame has been drawn.
+    pub first_frame: Option<Box<dyn FnOnce() -> Response>>,
+}
+
+struct State {
+    app: Box<dyn App>,
+    ui: Ui,
+    title: String,
+    renderer: Renderer,
+    target: Option<ID2D1HwndRenderTarget>,
+    adapter: Option<SubclassingAdapter>,
+    snapshot: Rc<RefCell<Option<TreeUpdate>>>,
+    queue: Arc<Mutex<Vec<ActionRequest>>>,
+    surrogate: Option<u16>,
+    first_frame: Option<Box<dyn FnOnce() -> Response>>,
+}
+
+fn system_theme() -> Theme {
+    let look = Appearance::query();
+    if look.high_contrast {
+        let c = |i: SYS_COLOR_INDEX| {
+            let (r, g, b) = system_color(i.0);
+            Color(r, g, b)
+        };
+        use windows::Win32::Graphics::Gdi::*;
+        Theme::high_contrast(
+            c(COLOR_WINDOW),
+            c(COLOR_WINDOWTEXT),
+            c(COLOR_HIGHLIGHT),
+            c(COLOR_HIGHLIGHTTEXT),
+        )
+    } else if look.dark {
+        theme::DARK
+    } else {
+        theme::LIGHT
+    }
+}
+
+fn scale(hwnd: HWND) -> f32 {
+    // SAFETY: the window is live while its procedure runs.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+fn client(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a live output structure.
+    let _ = unsafe { GetClientRect(hwnd, &mut r) };
+    r
+}
+
+impl State {
+    fn rebuild(&mut self, hwnd: HWND) {
+        let (r, s) = (client(hwnd), scale(hwnd));
+        let mut ui = Ui {
+            focus: self.ui.focus,
+            hover: self.ui.hover,
+            pressed: self.ui.pressed,
+            keyboard: self.ui.keyboard,
+            ..Ui::default()
+        };
+        self.app
+            .build(&mut ui, r.right as f32 / s, r.bottom as f32 / s);
+        ui.settle_focus();
+        self.ui = ui;
+        *self.snapshot.borrow_mut() = Some(tree(&self.ui, &self.title, s));
+        // SAFETY: repaint request for a live window.
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    }
+
+    fn paint(&mut self, hwnd: HWND) -> Result<()> {
+        let (r, s) = (client(hwnd), scale(hwnd));
+        let size = D2D_SIZE_U {
+            width: r.right.max(1) as u32,
+            height: r.bottom.max(1) as u32,
+        };
+        if self.target.is_none() {
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                dpiX: 96.0 * s,
+                dpiY: 96.0 * s,
+                ..Default::default()
+            };
+            let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd,
+                pixelSize: size,
+                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            };
+            // SAFETY: both structures are fully initialised locals.
+            self.target = Some(unsafe {
+                self.renderer
+                    .d2d
+                    .CreateHwndRenderTarget(&props, &hwnd_props)?
+            });
+        }
+        let Some(target) = &self.target else {
+            return Ok(());
+        };
+        let theme = self.app.theme().unwrap_or_else(system_theme);
+        let cmds = self
+            .ui
+            .paint(&theme, r.right as f32 / s, r.bottom as f32 / s);
+        // SAFETY: the target is live; `size` is valid.
+        let drawn =
+            unsafe { target.Resize(&size) }.and_then(|()| self.renderer.draw(target, &cmds));
+        if drawn.is_err() {
+            self.target = None; // Recreated on the next paint (device loss).
+        }
+        drawn
+    }
+
+    fn apply(&mut self, hwnd: HWND, action: Option<Action>) {
+        if let Some(a) = action
+            && self.app.handle(a) == Response::Quit
+        {
+            // SAFETY: posted, so destruction happens outside this borrow.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        self.rebuild(hwnd);
+    }
+
+    fn pointer_text(&mut self, x: f32) -> Option<Action> {
+        let w = self.ui.get(self.ui.pressed?)?;
+        let Kind::Field(buffer) = &w.kind else {
+            return None;
+        };
+        let r = w.rect.inset(SPACE, 0.0);
+        let at = self
+            .renderer
+            .hit_text(buffer.text(), r, BODY, x - r.x)
+            .ok()?;
+        let mut b: TextBuffer = buffer.clone();
+        b.place(at, key_down(VK_SHIFT));
+        Some(Action::Edited(w.id, b))
+    }
+
+    fn key(&mut self, hwnd: HWND, vk: VIRTUAL_KEY) {
+        let ctrl = key_down(VK_CONTROL) && !key_down(VK_MENU);
+        if ctrl {
+            let field = self
+                .ui
+                .focus
+                .and_then(|f| self.ui.get(f))
+                .and_then(|w| match &w.kind {
+                    Kind::Field(b) => Some(b.selected().to_string()),
+                    _ => None,
+                });
+            let Some(selected) = field else { return };
+            let action = match vk.0 as u8 {
+                b'A' => self.ui.key(Key::SelectAll, false),
+                b'C' | b'X' if !selected.is_empty() => {
+                    clipboard::set(hwnd, &selected);
+                    if vk.0 as u8 == b'X' {
+                        self.ui.insert("")
+                    } else {
+                        None
+                    }
+                }
+                b'V' => clipboard::get(hwnd).and_then(|t| self.ui.insert(&t)),
+                _ => None,
+            };
+            self.apply(hwnd, action);
+            return;
+        }
+        let key = match vk {
+            VK_TAB => Key::Tab,
+            VK_RETURN => Key::Enter,
+            VK_SPACE => Key::Space,
+            VK_ESCAPE => Key::Escape,
+            VK_LEFT => Key::Left,
+            VK_RIGHT => Key::Right,
+            VK_UP => Key::Up,
+            VK_DOWN => Key::Down,
+            VK_HOME => Key::Home,
+            VK_END => Key::End,
+            VK_BACK => Key::Backspace,
+            VK_DELETE => Key::Delete,
+            _ => return,
+        };
+        let action = self.ui.key(key, key_down(VK_SHIFT));
+        self.apply(hwnd, action);
+    }
+
+    fn character(&mut self, hwnd: HWND, unit: u16) {
+        if (0xD800..0xDC00).contains(&unit) {
+            self.surrogate = Some(unit);
+            return;
+        }
+        let units: Vec<u16> = self
+            .surrogate
+            .take()
+            .into_iter()
+            .chain(Some(unit))
+            .collect();
+        if let Ok(s) = String::from_utf16(&units)
+            && !s.chars().any(char::is_control)
+        {
+            let action = self.ui.insert(&s);
+            self.apply(hwnd, action);
+        }
+    }
+
+    fn accessibility(&mut self, hwnd: HWND) {
+        let requests: Vec<ActionRequest> = self
+            .queue
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default();
+        for r in requests {
+            let id = r.target_node.0;
+            let Some(w) = self.ui.get(id).filter(|w| w.enabled && w.kind.focusable()) else {
+                continue;
+            };
+            let action = match (r.action, r.data, &w.kind) {
+                (accesskit::Action::Click, _, Kind::Slider(_) | Kind::Field(_)) => None,
+                (accesskit::Action::Click, ..) => Some(Action::Activated(id)),
+                (
+                    accesskit::Action::SetValue,
+                    Some(ActionData::NumericValue(v)),
+                    Kind::Slider(_),
+                ) => Some(Action::Slid(id, (v / 100.0).clamp(0.0, 1.0) as f32)),
+                (accesskit::Action::SetValue, Some(ActionData::Value(v)), Kind::Field(_)) => {
+                    let mut b = TextBuffer::default();
+                    b.insert(&v);
+                    Some(Action::Edited(id, b))
+                }
+                _ => None,
+            };
+            self.ui.focus = Some(id);
+            self.apply(hwnd, action);
+        }
+    }
+}
+
+fn key_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: no pointers are involved.
+    unsafe { GetKeyState(i32::from(vk.0)) < 0 }
+}
+
+fn message(state: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
+    let s = scale(hwnd);
+    let x = f32::from(lp.0 as u16 as i16) / s;
+    let y = f32::from((lp.0 >> 16) as u16 as i16) / s;
+    match msg {
+        WM_PAINT => {
+            let ok = state.paint(hwnd).is_ok();
+            // SAFETY: marks the client area as painted.
+            let _ = unsafe { ValidateRect(Some(hwnd), None) };
+            if ok
+                && let Some(done) = state.first_frame.take()
+                && done() == Response::Quit
+            {
+                // SAFETY: posted to our own window.
+                let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            }
+        }
+        WM_SIZE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => state.rebuild(hwnd),
+        WM_DPICHANGED => {
+            state.target = None;
+            // SAFETY: for this message `lp` points to the suggested rectangle.
+            let r = unsafe { *(lp.0 as *const RECT) };
+            // SAFETY: the resulting WM_SIZE re-enters and is rebuilt below.
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER,
+                )
+            };
+            state.rebuild(hwnd);
+        }
+        WM_LBUTTONDOWN => {
+            // SAFETY: capture for our own window.
+            unsafe { SetCapture(hwnd) };
+            let action = state.ui.pointer_down(x, y);
+            let action = state.pointer_text(x).or(action);
+            state.apply(hwnd, action);
+        }
+        WM_MOUSEMOVE => {
+            let before = state.ui.hover;
+            let action = state.ui.pointer_move(x, y);
+            if action.is_some() || state.ui.hover != before {
+                state.apply(hwnd, action);
+            }
+        }
+        WM_LBUTTONUP => {
+            let action = state.ui.pointer_up(x, y);
+            // SAFETY: releases capture taken on button down.
+            let _ = unsafe { ReleaseCapture() };
+            state.apply(hwnd, action);
+        }
+        WM_RBUTTONUP => {
+            state.app.context(x, y);
+            state.rebuild(hwnd);
+        }
+        WM_KEYDOWN => state.key(hwnd, VIRTUAL_KEY(wp.0 as u16)),
+        WM_CHAR => state.character(hwnd, wp.0 as u16),
+        WM_ACCESS => state.accessibility(hwnd),
+        _ => return false,
+    }
+    true
+}
+
+extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: the pointer is either null or the RefCell owned by `run`, which outlives the window.
+    let cell =
+        unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<State>).as_ref() };
+    if msg == WM_DESTROY {
+        // SAFETY: ends this thread's message loop.
+        unsafe { PostQuitMessage(0) };
+        return LRESULT(0);
+    }
+    // The adapter must be removed while the window still exists.
+    if msg == WM_CLOSE
+        && let Some(cell) = cell
+    {
+        let adapter = cell
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut s| s.adapter.take());
+        drop(adapter);
+    }
+    let mut handled = false;
+    let mut events = None;
+    // Re-entrant messages find the state borrowed and fall through to the default.
+    if let Some(cell) = cell
+        && let Ok(mut state) = cell.try_borrow_mut()
+    {
+        handled = message(&mut state, hwnd, msg, wp, lp);
+        if handled && msg != WM_PAINT {
+            let update = state.snapshot.borrow().clone();
+            if let (Some(adapter), Some(update)) = (state.adapter.as_mut(), update) {
+                events = adapter.update_if_active(|| update);
+            }
+        }
+    }
+    // Raised after the borrow ends because it can call back into this procedure.
+    if let Some(events) = events {
+        events.raise();
+    }
+    if handled {
+        LRESULT(0)
+    } else {
+        // SAFETY: forwards unmodified arguments.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+}
+
+pub fn run(app: Box<dyn App>, options: Options) -> Result<()> {
+    aethryon_platform::enable_dpi_awareness();
+    let title = HSTRING::from(options.title.as_str());
+    // SAFETY: class and window are created with static or live arguments.
+    let hwnd = unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: w!("AethryonWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        // Created hidden: the accessibility adapter must attach before the window shows.
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("AethryonWindow"),
+            &title,
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            options.width,
+            options.height,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?
+    };
+    let snapshot = Rc::new(RefCell::new(None));
+    let queue = Arc::new(Mutex::new(Vec::new()));
+    let adapter = SubclassingAdapter::new(
+        accesskit_windows::HWND(hwnd.0),
+        Activation(Rc::clone(&snapshot)),
+        Requests {
+            queue: Arc::clone(&queue),
+            window: hwnd.0 as isize,
+        },
+    );
+    let state = Box::new(RefCell::new(State {
+        app,
+        ui: Ui::default(),
+        title: options.title,
+        renderer: Renderer::new()?,
+        target: None,
+        adapter: Some(adapter),
+        snapshot,
+        queue,
+        surrogate: None,
+        first_frame: options.first_frame,
+    }));
+    state.borrow_mut().rebuild(hwnd);
+    // SAFETY: `state` lives until after the loop; the pointer is cleared before it drops.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const *state) as isize);
+        let s = scale(hwnd);
+        let (w, h) = (
+            (options.width as f32 * s) as i32,
+            (options.height as f32 * s) as i32,
+        );
+        SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER)?;
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    }
+    Ok(())
+}

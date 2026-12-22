@@ -11,3 +11,5 @@ pub use system::{InstanceLock, SystemInfo, data_dir, enable_dpi_awareness};
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
+mod appearance;
+pub use appearance::{Appearance, system_color, working_set_bytes};

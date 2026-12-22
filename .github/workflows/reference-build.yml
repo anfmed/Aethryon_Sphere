@@ -1,0 +1,34 @@
+# Manual: checks whether the reference projects build, for the audit. Nothing is published.
+name: Reference build
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: HuhDept/WinRust
+            commit: ab275583cacc53ef51404bce87a325d6cff242bc
+          - repo: limeflash/winrust-re
+            commit: cd012a75a99d0f5fad7e39aebd2cc9941186daae
+    steps:
+      - name: Fetch pinned commit
+        shell: bash
+        run: |
+          git init -q ref && cd ref
+          git fetch -q --depth 1 https://github.com/${{ matrix.repo }} ${{ matrix.commit }}
+          git checkout -q FETCH_HEAD
+      - name: Build and report sizes
+        shell: pwsh
+        working-directory: ref
+        run: |
+          $t = Measure-Command { cargo build --release | Out-Default }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "build seconds: $([int]$t.TotalSeconds)"
+          Get-ChildItem target/release/*.exe | Format-Table Name, Length

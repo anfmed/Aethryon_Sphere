@@ -5,6 +5,9 @@
 | aethryon-core | platform-independent logic | forbidden |
 | aethryon-platform | the only Win32 access (windows-sys) | documented blocks only |
 | aethryon-app | `aethryon.exe` | forbidden |
+| aethryon-ui | tokens, widgets, input, draw list | forbidden |
+| aethryon-window | window, Direct2D, clipboard, accessibility | documented blocks only |
+| aethryon-gallery | `aethryon-gallery.exe` | forbidden |
 
 Per-user data lives in `%LOCALAPPDATA%\Aethryon`.
 

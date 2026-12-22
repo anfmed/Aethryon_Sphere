@@ -40,3 +40,10 @@ Line-by-line review of each component; full inventory of settings and shortcuts;
 - Primary: 402 external packages; winrust-re: 109. Every package declares a license; each has at least one permissive option. License texts were not individually verified.
 - Primary: 4 branches, 29 tags. Fork: 2 branches, 30 tags. Their contents are not yet reviewed.
 - Both ship many icons and images with provenance not yet established. Aethryon copies none.
+
+## Update at current heads (2026-12-23)
+- Primary ab27558, fork cd012a75. Both moved after the first pass (fork by 318 commits since c0e2909), so the size table above is historical.
+- Branches: primary `dev` (27 commits not in the old baseline) and three small or documentation branches; fork `obsidian-bar` is an older line with 135 own commits, not reviewed in detail.
+- Inventories: [audit/COMPONENTS.md](audit/COMPONENTS.md), [audit/SETTINGS.md](audit/SETTINGS.md).
+- Assets: no per-asset provenance or license statement was found by keyword search. Treat icons, themes and screenshots as not reusable.
+- Not established: line-by-line behaviour, runtime status of features, benchmarks.

@@ -1,9 +1,10 @@
 # Testing
 
-| Set | Count | Status before first push |
-|---|---|---|
-| Core unit tests | 9 | passed (Linux host) |
-| Windows platform tests | 2 unit, 1 registry round trip | compiled, **never run** |
-| Smoke test of aethryon.exe | 1 | **never run** |
+| Set | Status |
+|---|---|
+| Core 9, UI unit 3, UI interaction/snapshot 5, gallery 2 | passed (Linux); gallery and UI also run in CI |
+| Platform: 2 unit, 1 registry | passed in CI run 51146311600 |
+| PNG snapshots with background pixel check | CI, not yet run |
+| UI Automation smoke test (find, invoke, close) | CI, not yet run |
 
-The registry test writes under `HKCU\Software\AethryonTest` and removes its value; empty keys remain.
+Update the draw-list snapshot after an intended visual change: `UPDATE_SNAPSHOT=1 cargo test -p aethryon-ui`.
