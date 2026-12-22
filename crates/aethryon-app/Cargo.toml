@@ -1,0 +1,17 @@
+[package]
+name = "aethryon-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "aethryon"
+path = "src/main.rs"
+
+[dependencies]
+aethryon-core.workspace = true
+aethryon-platform.workspace = true
