@@ -6,5 +6,5 @@ mod clipboard;
 mod host;
 mod render;
 
-pub use host::{App, Options, Response, run};
+pub use host::{App, Command, Options, Response, run};
 pub use render::snapshot_png;

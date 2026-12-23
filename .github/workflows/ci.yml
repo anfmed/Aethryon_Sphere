@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          cp target/release/aethryon.exe target/release/aethryon-gallery.exe dist/
+          cp target/release/*.exe dist/
           cp LICENSE NOTICE THIRD_PARTY_LICENSES.txt measurements.txt dist/
           cp -r snapshots dist/
           cd dist && sha256sum *.exe > SHA256SUMS.txt

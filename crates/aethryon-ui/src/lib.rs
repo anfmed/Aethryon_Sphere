@@ -4,11 +4,13 @@
 
 mod draw;
 mod icons;
+mod list;
 mod text;
 pub mod theme;
 mod ui;
 
 pub use draw::{Cmd, Rect};
 pub use icons::Icon;
+pub use list::List;
 pub use text::TextBuffer;
 pub use ui::{Action, Key, Kind, Ui, Widget};

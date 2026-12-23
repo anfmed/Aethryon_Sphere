@@ -1,9 +1,8 @@
 # Project status, 2026-12-23
 
-- Current milestone: M2 (approved), with the M1 audit remainder. See [MILESTONES.md](MILESTONES.md).
-- Latest verified commit: 555c444. Latest CI result: success (run 51146311600), M1 code only.
-- Implemented but untested: all Windows code of M2 and the new CI steps.
-- Local checks before delivery: 19 tests on Linux, Clippy for MSVC, cargo-deny. Windows tests could not run locally.
-- Blocked: reference runtime audit and benchmarks (needs Windows desktop/VM).
-- License: Apache-2.0 with NOTICE attribution.
-- Next: push, send any CI log, review snapshots, run "Reference build". M3 needs explicit approval.
+- Approved: M3, M4, M5. All three are **partially implemented**; see [MILESTONES.md](MILESTONES.md) for every missing phase.
+- Latest verified commit: 51eb2ba (CI success). This delivery has not run in CI.
+- Local checks: 29 tests on Linux, Clippy for MSVC, cargo-deny, release link for GNU. No Windows code of this delivery has run.
+- Reference build: first run failed because plugins were not built first; fixed, not rerun.
+- Next: push; fix CI findings; rerun "Reference build"; finish the missing M3 to M5 phases before M6.
+- Known limitations: the bar cannot take keyboard focus and covers the primary monitor only; lists move by wheel or PageUp/PageDown; file copy and delete run on the UI thread.

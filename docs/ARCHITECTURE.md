@@ -8,6 +8,7 @@
 | aethryon-ui | tokens, widgets, input, draw list | forbidden |
 | aethryon-window | window, Direct2D, clipboard, accessibility | documented blocks only |
 | aethryon-gallery | `aethryon-gallery.exe` | forbidden |
+| aethryon-shell, aethryon-files, aethryon-system | programs; logic is platform independent | forbidden |
 
 Per-user data lives in `%LOCALAPPDATA%\Aethryon`.
 

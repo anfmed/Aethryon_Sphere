@@ -7,4 +7,6 @@
 | PNG snapshots with background pixel check | CI, not yet run |
 | UI Automation smoke test (find, invoke, close) | CI, not yet run |
 
+This delivery: 29 tests pass on Linux. New Windows tests (processes, services, registry types) and UI Automation checks for every program run first in CI.
+
 Update the draw-list snapshot after an intended visual change: `UPDATE_SNAPSHOT=1 cargo test -p aethryon-ui`.

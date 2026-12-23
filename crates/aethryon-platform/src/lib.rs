@@ -13,3 +13,35 @@ fn wide(s: &str) -> Vec<u16> {
 }
 mod appearance;
 pub use appearance::{Appearance, system_color, working_set_bytes};
+mod process;
+mod services;
+mod shell;
+mod windows;
+pub use process::{Process, end_process, processes};
+pub use services::{Service, services};
+pub use shell::{local_time, open, recycle, user_startup_entries};
+pub use windows::{
+    TopWindow, WindowAction, act_on_window, dock_bottom, foreground_window, popup_menu,
+    screen_width_dips, top_windows, undock,
+};
+
+/// Text up to the first NUL.
+fn narrow(buffer: &[u16]) -> String {
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..end])
+}
+
+/// # Safety
+/// `p` must be null or point to a NUL-terminated UTF-16 string.
+unsafe fn from_ptr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut length = 0;
+    // SAFETY: the caller guarantees a terminator.
+    while unsafe { *p.add(length) } != 0 {
+        length += 1;
+    }
+    // SAFETY: `length` characters were just read.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, length) })
+}

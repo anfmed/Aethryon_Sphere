@@ -113,6 +113,7 @@ mod win {
             width: 760,
             height: 480,
             first_frame,
+            ..Options::default()
         };
         run(Box::new(Gallery::new()), options)?;
         Ok(())

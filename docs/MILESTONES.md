@@ -1,40 +1,65 @@
 # Milestones and phases
 
-Status words: **Verified** (ran and passed), **Untested** (written, not yet run), **Blocked**, **Not started**.
-Scope and acceptance criteria are in [ROADMAP.md](ROADMAP.md).
+Status words: **Verified** (ran and passed), **Untested** (written, not yet run), **Partial**, **Missing**, **Blocked**, **Not started**.
+
+| Milestone | State |
+|---|---|
+| M1 Foundation | Open: reference audit items 1.6, 1.7 |
+| M2 Design system | Verified in CI (commit 51eb2ba) |
+| M3 Shell | **Partial** |
+| M4 Files and search | **Partial** |
+| M5 System tools | **Partial** |
+| M6 to M10 | Not started |
 
 ## M1 Foundation
 | Phase | Status |
 |---|---|
-| 1.1 Workspace and CI | Verified (run 51146311600, commit 555c444) |
-| 1.2 Core: errors, log, config, journal | Verified |
-| 1.3 Windows platform layer | Verified (same run) |
-| 1.4 Audit: comparison, security, dependency licenses, branches | Verified by static inspection |
-| 1.5 Audit: component, settings, shortcut and asset inventory | Done as static scan, not a line-by-line review |
-| 1.6 Audit: reference build | Untested: run the "Reference build" workflow |
-| 1.7 Audit: runtime behaviour and benchmarks of references | Blocked: needs a Windows 10/11 desktop or VM |
-
-**M1 is not fully closed until 1.6 and 1.7 are resolved.**
+| 1.1 to 1.4 Workspace, CI, core, platform layer, comparison audit | Verified |
+| 1.5 Component, settings, asset inventory | Static scan only |
+| 1.6 Reference build | Workflow fixed (plugins are built first); untested |
+| 1.7 Runtime behaviour and benchmarks of references | Blocked: needs a Windows desktop or VM |
 
 ## M2 Design system
+Phases 2.1 to 2.7 (tokens, widgets, gallery, renderer, UI Automation, system theme, snapshots) passed CI.
+
+## M3 Shell
 | Phase | Status |
 |---|---|
-| 2.1 Tokens: light, dark, high contrast | Verified by contrast tests |
-| 2.2 Widgets, focus, keyboard, pointer, text editing | Verified by unit and draw-list tests |
-| 2.3 Gallery content | Verified by layout tests |
-| 2.4 Direct2D/DirectWrite renderer and window host | Untested (compiles and lints) |
-| 2.5 Screen reader bridge (UI Automation) | Untested |
-| 2.6 Clipboard, DPI, system theme | Untested |
-| 2.7 PNG snapshots, startup and memory measurement | Untested |
+| 3.1 Crash restart with loop limit; Explorer never replaced | Restart policy verified; supervisor untested |
+| 3.2 Bar: window buttons, activate/minimize, clock, docking | Untested |
+| 3.3 Start: application search | Ranking verified; window untested |
+| 3.4 Snap, maximize, minimize, close; Win+Alt+arrows | Untested |
+| 3.5 Virtual desktops, Task View, tiling, Alt+Tab | Missing |
+| 3.6 Tray, notifications, quick settings, calendar, reminders | Missing |
+| 3.7 Jump lists, previews, pinning, multi-monitor bars | Missing |
+| 3.8 Opt-in shell replacement, safe-mode restore, VM kill tests | Missing |
+
+## M4 Files and search
+| Phase | Status |
+|---|---|
+| 4.1 Browse, open, new folder, rename, copy/paste, Recycle Bin | Logic verified; Windows calls untested |
+| 4.2 Name search, folder sizes, duplicate finder | Verified on temp folders |
+| 4.3 Move, multi-select, tabs, progress and cancel | Missing |
+| 4.4 Archives, preview, properties, associations, recent, quick access | Missing |
+| 4.5 NTFS index service, disk map, temporary file cleanup, drive health | Missing |
+| 4.6 Desktop icons and context menus | Missing |
+
+## M5 System tools
+| Phase | Status |
+|---|---|
+| 5.1 Process list, CPU and memory, end task with confirmation | Logic verified; Windows calls untested |
+| 5.2 Services list (read only) | Untested |
+| 5.3 Current-user startup entries: disable and restore through the journal | Untested |
+| 5.4 System summary | Untested |
+| 5.5 GPU, disk, network monitoring; service control; machine-wide startup | Missing |
+| 5.6 Settings pages (display, audio, network, Bluetooth, power, apps, environment) | Missing |
+| 5.7 Registry, Event Viewer, Device and Disk Management | Missing |
 
 ## Later
-| Milestone | Phases | Status |
-|---|---|---|
-| M3 Shell | recovery and watchdog; bar; Start; window management; tray and notifications | Not started |
-| M4 Files and search | file manager; desktop; search service; storage tools | Not started |
-| M5 System tools | Task Manager; Settings; admin consoles | Not started |
-| M6 Applications | terminal; editor; calculator; viewers; capture; clipboard | Not started |
-| M7 Customization | themes; shortcuts; profiles; reversible tweaks | Not started |
-| M8 Distribution | installer; uninstaller; updater; portable and offline | Not started |
-| M9 Extensions | plugins; backup; diagnostics | Not started |
-| M10 Release | compatibility; performance; security review | Not started |
+| Milestone | Phases |
+|---|---|
+| M6 Applications | terminal; editor; calculator; viewers; capture; clipboard |
+| M7 Customization | themes; shortcuts; profiles; reversible tweaks |
+| M8 Distribution | installer; uninstaller; updater; portable and offline |
+| M9 Extensions | plugins; backup; diagnostics |
+| M10 Release | compatibility; performance; security review |

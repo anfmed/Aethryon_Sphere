@@ -213,6 +213,7 @@ impl Ui {
                     Key::Backspace => b.delete(false),
                     Key::Delete => b.delete(true),
                     Key::SelectAll => b.select_all(),
+                    Key::Enter => return Some(Action::Activated(id)),
                     _ => return None,
                 }
                 Some(Action::Edited(id, b))

@@ -48,6 +48,16 @@ name = "aethryon-core"
 version = "0.1.0"
 
 [[package]]
+name = "aethryon-files"
+version = "0.1.0"
+dependencies = [
+ "aethryon-core",
+ "aethryon-platform",
+ "aethryon-ui",
+ "aethryon-window",
+]
+
+[[package]]
 name = "aethryon-gallery"
 version = "0.1.0"
 dependencies = [
@@ -62,6 +72,26 @@ version = "0.1.0"
 dependencies = [
  "aethryon-core",
  "windows-sys",
+]
+
+[[package]]
+name = "aethryon-shell"
+version = "0.1.0"
+dependencies = [
+ "aethryon-core",
+ "aethryon-platform",
+ "aethryon-ui",
+ "aethryon-window",
+]
+
+[[package]]
+name = "aethryon-system"
+version = "0.1.0"
+dependencies = [
+ "aethryon-core",
+ "aethryon-platform",
+ "aethryon-ui",
+ "aethryon-window",
 ]
 
 [[package]]

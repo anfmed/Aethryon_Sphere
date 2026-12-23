@@ -28,11 +28,33 @@ pub enum Response {
     Quit,
 }
 
+/// Keys and hotkeys the widgets did not consume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Delete,
+    Back,
+    Rename,
+    Refresh,
+    Escape,
+    Hotkey(i32),
+}
+
 pub trait App {
     fn build(&self, ui: &mut Ui, width: f32, height: f32);
     fn handle(&mut self, action: Action) -> Response;
     /// Right click, in device-independent pixels.
     fn context(&mut self, _x: f32, _y: f32) {}
+    /// The native window, once it exists.
+    fn attached(&mut self, _window: isize) {}
+    /// Timer; return true to redraw.
+    fn tick(&mut self) -> bool {
+        false
+    }
+    /// Positive steps scroll towards the end.
+    fn scroll(&mut self, _steps: i32) {}
+    fn command(&mut self, _command: Command) -> Response {
+        Response::Redraw
+    }
     /// A theme forced by the user; `None` follows Windows.
     fn theme(&self) -> Option<Theme> {
         None
@@ -45,6 +67,26 @@ pub struct Options {
     pub height: i32,
     /// Called once, after the first frame has been drawn.
     pub first_frame: Option<Box<dyn FnOnce() -> Response>>,
+    /// Docked, borderless, never-activating bar of this height at the bottom.
+    pub bar: bool,
+    /// Calls [`App::tick`] this often; 0 disables.
+    pub tick_ms: u32,
+    /// Global hotkeys as (id, virtual key), all with Win+Alt.
+    pub hotkeys: &'static [(i32, u16)],
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            title: "Aethryon".into(),
+            width: 760,
+            height: 480,
+            first_frame: None,
+            bar: false,
+            tick_ms: 0,
+            hotkeys: &[],
+        }
+    }
 }
 
 struct State {
@@ -178,7 +220,38 @@ impl State {
         Some(Action::Edited(w.id, b))
     }
 
+    fn command(&mut self, hwnd: HWND, command: Command) {
+        if self.app.command(command) == Response::Quit {
+            // SAFETY: posted to our own window.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        self.rebuild(hwnd);
+    }
+
     fn key(&mut self, hwnd: HWND, vk: VIRTUAL_KEY) {
+        let in_field = self
+            .ui
+            .focus
+            .and_then(|f| self.ui.get(f))
+            .is_some_and(|w| matches!(w.kind, Kind::Field(_)));
+        let modal = self.ui.widgets.iter().any(|w| w.layer > 0);
+        let command = match vk {
+            VK_F5 => Some(Command::Refresh),
+            VK_F2 => Some(Command::Rename),
+            VK_DELETE if !in_field => Some(Command::Delete),
+            VK_BACK if !in_field => Some(Command::Back),
+            VK_ESCAPE if !modal => Some(Command::Escape),
+            _ => None,
+        };
+        if let Some(command) = command {
+            self.command(hwnd, command);
+            return;
+        }
+        if matches!(vk, VK_PRIOR | VK_NEXT) {
+            self.app.scroll(if vk == VK_NEXT { 10 } else { -10 });
+            self.rebuild(hwnd);
+            return;
+        }
         let ctrl = key_down(VK_CONTROL) && !key_down(VK_MENU);
         if ctrl {
             let field = self
@@ -341,6 +414,17 @@ fn message(state: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> b
             state.app.context(x, y);
             state.rebuild(hwnd);
         }
+        WM_MOUSEWHEEL => {
+            let delta = (wp.0 >> 16) as u16 as i16;
+            state.app.scroll(-i32::from(delta) / 40);
+            state.rebuild(hwnd);
+        }
+        WM_TIMER => {
+            if state.app.tick() {
+                state.rebuild(hwnd);
+            }
+        }
+        WM_HOTKEY => state.command(hwnd, Command::Hotkey(wp.0 as i32)),
         WM_KEYDOWN => state.key(hwnd, VIRTUAL_KEY(wp.0 as u16)),
         WM_CHAR => state.character(hwnd, wp.0 as u16),
         WM_ACCESS => state.accessibility(hwnd),
@@ -362,6 +446,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     if msg == WM_CLOSE
         && let Some(cell) = cell
     {
+        // Gives the reserved screen strip back; a no-op for ordinary windows.
+        aethryon_platform::undock(hwnd.0 as isize);
         let adapter = cell
             .try_borrow_mut()
             .ok()
@@ -409,11 +495,19 @@ pub fn run(app: Box<dyn App>, options: Options) -> Result<()> {
         };
         RegisterClassW(&class);
         // Created hidden: the accessibility adapter must attach before the window shows.
+        let (style, extended) = if options.bar {
+            (
+                WS_POPUP,
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            )
+        } else {
+            (WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0))
+        };
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            extended,
             w!("AethryonWindow"),
             &title,
-            WS_OVERLAPPEDWINDOW,
+            style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             options.width,
@@ -455,8 +549,24 @@ pub fn run(app: Box<dyn App>, options: Options) -> Result<()> {
             (options.width as f32 * s) as i32,
             (options.height as f32 * s) as i32,
         );
-        SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER)?;
-        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        if options.bar {
+            aethryon_platform::dock_bottom(hwnd.0 as isize, h);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER)?;
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        }
+        if let Ok(mut s) = state.try_borrow_mut() {
+            s.app.attached(hwnd.0 as isize);
+            s.rebuild(hwnd);
+        }
+        if options.tick_ms > 0 {
+            SetTimer(Some(hwnd), 1, options.tick_ms, None);
+        }
+        for &(id, key) in options.hotkeys {
+            // A combination already taken by another program is simply unavailable.
+            let _ = RegisterHotKey(Some(hwnd), id, MOD_WIN | MOD_ALT | MOD_NOREPEAT, key.into());
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);

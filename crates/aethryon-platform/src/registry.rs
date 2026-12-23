@@ -6,7 +6,8 @@ use aethryon_core::journal::Setting;
 use aethryon_core::{Error, Result};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+    RegSetKeyValueW,
 };
 
 /// Creating a value may create its key; restoring removes the value but not the key.
@@ -46,7 +47,8 @@ impl Setting for UserRegistryString {
                 HKEY_CURRENT_USER,
                 key.as_ptr(),
                 name.as_ptr(),
-                RRF_RT_REG_SZ,
+                // Without NOEXPAND an expandable value would pass as a plain string.
+                RRF_RT_REG_SZ | RRF_NOEXPAND,
                 null_mut(),
                 buf.as_mut_ptr().cast(),
                 &mut bytes,

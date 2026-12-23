@@ -2,7 +2,14 @@
 
 An independent, lightweight, Rust-first desktop ecosystem for Windows 10/11 x64.
 
-**Early development (Milestone 1).** So far: `aethryon.exe` (diagnostics) and `aethryon-gallery.exe` (the design system). Neither replaces or changes anything in Windows.
+**Early development (Milestone 1).** | Program | What it does |
+|---|---|
+| `aethryon-shell.exe` | a bar above the Windows taskbar with window buttons and app search; Win+Alt+arrows arrange windows |
+| `aethryon-files.exe` | browse, copy, rename, recycle, search, folder sizes, duplicates |
+| `aethryon-system.exe` | processes, services, startup entries |
+| `aethryon-gallery.exe`, `aethryon.exe` | design gallery and diagnostics |
+
+Keep the programs in one folder. Explorer is not replaced; the bar's Exit button removes it. These are early versions: try them on files you can afford to lose.
 
 Builds happen in GitHub Actions. Download `aethryon-windows-x64` from a successful CI run, then run either program. The binaries are not code-signed.
 

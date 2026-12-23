@@ -20,3 +20,30 @@ fn journaled_value_is_restored() {
     assert_eq!(value.read().unwrap(), None);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn expandable_values_are_refused() {
+    let key = format!("Software\\AethryonTest\\{}-expand", std::process::id());
+    let full = format!("HKCU\\{key}");
+    let reg = |args: &[&str]| {
+        std::process::Command::new("reg")
+            .args(args)
+            .status()
+            .unwrap()
+    };
+    let add = [
+        "add",
+        &full,
+        "/v",
+        "E",
+        "/t",
+        "REG_EXPAND_SZ",
+        "/d",
+        "%TEMP%\\x",
+        "/f",
+    ];
+    assert!(reg(&add).success());
+    let value = UserRegistryString::new(&key, "E").unwrap();
+    assert!(value.read().is_err());
+    assert!(reg(&["delete", &full, "/f"]).success());
+}
