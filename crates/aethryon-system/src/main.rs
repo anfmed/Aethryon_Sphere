@@ -5,6 +5,8 @@
 mod app;
 #[cfg(windows)]
 mod backend;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod perf;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

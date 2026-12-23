@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 
@@ -13,6 +13,7 @@ publish = false
 aethryon-core = { path = "crates/aethryon-core", version = "0.1.0" }
 aethryon-platform = { path = "crates/aethryon-platform", version = "0.1.0" }
 windows-sys = "0.61"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 windows = "0.62"
 windows-core = "0.62"
 windows-numerics = "0.3"

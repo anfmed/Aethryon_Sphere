@@ -7,6 +7,8 @@ An independent, lightweight, Rust-first desktop ecosystem for Windows 10/11 x64.
 | `aethryon-shell.exe` | a bar above the Windows taskbar with window buttons and app search; Win+Alt+arrows arrange windows |
 | `aethryon-files.exe` | browse, copy, rename, recycle, search, folder sizes, duplicates |
 | `aethryon-system.exe` | processes, services, startup entries |
+| `aethryon-calc.exe` | calculator with history |
+| `aethryon-notepad.exe` | text editor |
 | `aethryon-gallery.exe`, `aethryon.exe` | design gallery and diagnostics |
 
 Keep the programs in one folder. Explorer is not replaced; the bar's Exit button removes it. These are early versions: try them on files you can afford to lose.

@@ -76,41 +76,6 @@ pub fn rename(path: &Path, name: &str) -> io::Result<()> {
     fs::rename(path, to)
 }
 
-/// Copies into `into`. Existing targets and copying a folder into itself are refused.
-pub fn copy_into(source: &Path, into: &Path) -> io::Result<PathBuf> {
-    let name = source
-        .file_name()
-        .ok_or_else(|| refuse("nothing to copy"))?;
-    if into.canonicalize()?.starts_with(source.canonicalize()?) {
-        return Err(refuse("cannot copy a folder into itself"));
-    }
-    let target = into.join(name);
-    if target.symlink_metadata().is_ok() {
-        return Err(refuse("target already exists"));
-    }
-    copy_tree(source, &target)?;
-    Ok(target)
-}
-
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    let kind = fs::symlink_metadata(from)?.file_type();
-    if kind.is_symlink() {
-        return Err(refuse("links are not copied"));
-    }
-    if kind.is_dir() {
-        fs::create_dir(to)?;
-        for e in fs::read_dir(from)? {
-            let e = e?;
-            copy_tree(&e.path(), &to.join(e.file_name()))?;
-        }
-    } else {
-        let mut input = File::open(from)?;
-        let mut output = File::create_new(to)?;
-        io::copy(&mut input, &mut output)?;
-    }
-    Ok(())
-}
-
 /// Visits files and folders, at most `limit` of them. Unreadable folders are skipped.
 pub fn walk(root: &Path, limit: usize, mut visit: impl FnMut(&Entry)) {
     let mut pending = vec![root.to_path_buf()];
@@ -228,15 +193,10 @@ mod tests {
     }
 
     #[test]
-    fn copy_and_rename_never_overwrite() {
-        let d = temp("copy");
+    fn rename_never_overwrites() {
+        let d = temp("rename");
         let src = new_folder(&d, "src").unwrap();
-        fs::write(src.join("a"), "1").unwrap();
-        let dst = new_folder(&d, "dst").unwrap();
-        copy_into(&src, &dst).unwrap();
-        assert_eq!(fs::read(dst.join("src/a")).unwrap(), b"1");
-        assert!(copy_into(&src, &dst).is_err());
-        assert!(copy_into(&src, &src).is_err());
+        new_folder(&d, "dst").unwrap();
         assert!(rename(&src, "dst").is_err());
     }
 

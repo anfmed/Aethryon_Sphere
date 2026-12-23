@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 
 use aethryon_ui::theme::Color;
 use aethryon_ui::{Cmd, Rect};
-use windows::Win32::Foundation::GENERIC_WRITE;
+use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -16,6 +17,8 @@ use windows_numerics::Vector2;
 pub(crate) struct Renderer {
     pub d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
+    /// Last decoded image; belongs to one render target.
+    image: RefCell<Option<(PathBuf, ID2D1Bitmap)>>,
 }
 
 fn rect(r: Rect) -> D2D_RECT_F {
@@ -48,8 +51,47 @@ impl Renderer {
             Ok(Self {
                 d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
                 dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                image: RefCell::new(None),
             })
         }
+    }
+
+    /// Call when the render target is recreated.
+    pub fn forget_images(&self) {
+        self.image.borrow_mut().take();
+    }
+
+    fn bitmap(&self, target: &ID2D1RenderTarget, path: &Path) -> Result<ID2D1Bitmap> {
+        if let Some((cached, bitmap)) = &*self.image.borrow()
+            && cached == path
+        {
+            return Ok(bitmap.clone());
+        }
+        // SAFETY: COM calls on live objects; the path string outlives the call.
+        let bitmap = unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let decoder = wic.CreateDecoderFromFilename(
+                &HSTRING::from(path),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            let frame = decoder.GetFrame(0)?;
+            let converter = wic.CreateFormatConverter()?;
+            converter.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )?;
+            target.CreateBitmapFromWicBitmap(&converter, None)?
+        };
+        *self.image.borrow_mut() = Some((path.into(), bitmap.clone()));
+        Ok(bitmap)
     }
 
     fn layout(
@@ -60,6 +102,18 @@ impl Renderer {
         bold: bool,
         centered: bool,
     ) -> Result<IDWriteTextLayout> {
+        self.styled(text, r, size, bold, centered, false)
+    }
+
+    fn styled(
+        &self,
+        text: &str,
+        r: Rect,
+        size: f32,
+        bold: bool,
+        centered: bool,
+        mono: bool,
+    ) -> Result<IDWriteTextLayout> {
         let weight = if bold {
             DWRITE_FONT_WEIGHT_SEMI_BOLD
         } else {
@@ -69,7 +123,7 @@ impl Renderer {
         // SAFETY: all strings and slices outlive the calls.
         unsafe {
             let format = self.dwrite.CreateTextFormat(
-                w!("Segoe UI"),
+                if mono { w!("Consolas") } else { w!("Segoe UI") },
                 None,
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -88,8 +142,8 @@ impl Renderer {
     }
 
     /// Byte offset in `text` nearest to `x`, measured from the field's left edge.
-    pub fn hit_text(&self, text: &str, r: Rect, size: f32, x: f32) -> Result<usize> {
-        let layout = self.layout(text, r, size, false, false)?;
+    pub fn hit_text(&self, text: &str, r: Rect, size: f32, x: f32, mono: bool) -> Result<usize> {
+        let layout = self.styled(text, r, size, false, false, mono)?;
         let mut trailing = Default::default();
         let mut inside = Default::default();
         let mut m = DWRITE_HIT_TEST_METRICS::default();
@@ -186,6 +240,16 @@ impl Renderer {
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     );
                 }
+                Cmd::Image { rect: r, path } => {
+                    // An unreadable image leaves the area empty rather than failing the frame.
+                    if let Ok(bitmap) = self.bitmap(target, path) {
+                        let size = bitmap.GetSize();
+                        let k = (r.w / size.width).min(r.h / size.height).min(1.0);
+                        let fit = Rect::new(r.x, r.y, size.width * k, size.height * k);
+                        let linear = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+                        target.DrawBitmap(&bitmap, Some(&rect(fit)), 1.0, linear, None);
+                    }
+                }
                 Cmd::Field {
                     rect: r,
                     text,
@@ -193,38 +257,41 @@ impl Renderer {
                     selection,
                     on_selection,
                     caret,
-                    anchor,
+                    marked,
+                    mono,
                 } => {
-                    let layout = self.layout(text, *r, aethryon_ui::theme::BODY, false, false)?;
+                    let size = aethryon_ui::theme::BODY;
+                    let layout = self.styled(text, *r, size, false, false, *mono)?;
                     let origin = Vector2 { X: r.x, Y: r.y };
                     let ink = brush(*color)?;
                     target.PushAxisAlignedClip(&rect(*r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     target.DrawTextLayout(origin, &layout, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    let mut result = Ok(());
-                    if let Some(caret) = caret {
-                        result = (|| {
-                            let cx = r.x + Self::caret_x(&layout, to_utf16_len(text, *caret))?;
-                            let ax = r.x + Self::caret_x(&layout, to_utf16_len(text, *anchor))?;
-                            if cx != ax {
-                                let sel =
-                                    Rect::new(cx.min(ax), r.y + 6.0, (cx - ax).abs(), r.h - 12.0);
-                                target.FillRectangle(&rect(sel), &brush(*selection)?);
-                                target.PushAxisAlignedClip(&rect(sel), D2D1_ANTIALIAS_MODE_ALIASED);
-                                target.DrawTextLayout(
-                                    origin,
-                                    &layout,
-                                    &brush(*on_selection)?,
-                                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                                );
-                                target.PopAxisAlignedClip();
-                            }
-                            target.FillRectangle(
-                                &rect(Rect::new(cx, r.y + 7.0, 1.0, r.h - 14.0)),
-                                &ink,
+                    let result = (|| {
+                        let top = if *mono { 2.0 } else { 6.0 };
+                        let (from, to) = *marked;
+                        if from < to {
+                            let a = r.x + Self::caret_x(&layout, to_utf16_len(text, from))?;
+                            let b = r.x + Self::caret_x(&layout, to_utf16_len(text, to))?;
+                            let sel =
+                                Rect::new(a.min(b), r.y + top, (b - a).abs(), r.h - 2.0 * top);
+                            target.FillRectangle(&rect(sel), &brush(*selection)?);
+                            target.PushAxisAlignedClip(&rect(sel), D2D1_ANTIALIAS_MODE_ALIASED);
+                            let over = brush(*on_selection)?;
+                            target.DrawTextLayout(
+                                origin,
+                                &layout,
+                                &over,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
                             );
-                            Ok(())
-                        })();
-                    }
+                            target.PopAxisAlignedClip();
+                        }
+                        if let Some(caret) = caret {
+                            let x = r.x + Self::caret_x(&layout, to_utf16_len(text, *caret))?;
+                            let bar = Rect::new(x, r.y + top + 1.0, 1.0, r.h - 2.0 * top - 2.0);
+                            target.FillRectangle(&rect(bar), &ink);
+                        }
+                        Ok(())
+                    })();
                     target.PopAxisAlignedClip();
                     return result;
                 }

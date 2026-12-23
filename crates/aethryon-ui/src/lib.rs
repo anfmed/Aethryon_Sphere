@@ -13,4 +13,4 @@ pub use draw::{Cmd, Rect};
 pub use icons::Icon;
 pub use list::List;
 pub use text::TextBuffer;
-pub use ui::{Action, Key, Kind, Ui, Widget};
+pub use ui::{Action, EditorLine, EditorView, Key, Kind, LINE, Ui, Widget};

@@ -1,0 +1,18 @@
+[package]
+name = "aethryon-calc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aethryon-core.workspace = true
+aethryon-ui.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+aethryon-platform.workspace = true
+aethryon-window.workspace = true

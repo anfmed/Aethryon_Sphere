@@ -7,6 +7,7 @@ use aethryon_ui::{Action, Ui};
 use aethryon_window::{App, Command, Options, Response};
 
 use crate::app::{CpuHistory, Effect, Page, Row, System};
+use crate::perf::PATHS;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -15,6 +16,7 @@ struct Window {
     journal: Journal,
     cpu: CpuHistory,
     sampled: Instant,
+    counters: Option<os::Counters>,
 }
 
 impl Window {
@@ -90,8 +92,22 @@ impl Window {
         self.journal.revert(index, &mut value)
     }
 
+    fn sample(&mut self) {
+        if let Some(counters) = &mut self.counters {
+            let sample = counters.sample();
+            self.view.history.push(&sample, os::memory_use());
+        } else {
+            self.view.status = "Performance counters are not available".into();
+        }
+    }
+
     fn reload(&mut self) {
+        if self.view.page == Page::Performance {
+            self.sample();
+            return;
+        }
         let rows = match self.view.page {
+            Page::Performance => return,
             Page::Processes => self.processes(),
             Page::Services => os::services().map(|list| {
                 list.into_iter()
@@ -163,7 +179,7 @@ impl App for Window {
         self.view.scroll(steps);
     }
     fn tick(&mut self) -> bool {
-        let live = self.view.page == Page::Processes;
+        let live = matches!(self.view.page, Page::Processes | Page::Performance);
         if live {
             self.reload();
         }
@@ -198,6 +214,7 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         journal,
         cpu: CpuHistory::default(),
         sampled: Instant::now(),
+        counters: os::Counters::new(&PATHS).ok(),
     };
     window.reload();
     let options = Options {

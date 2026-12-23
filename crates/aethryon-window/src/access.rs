@@ -36,6 +36,9 @@ pub(crate) fn tree(ui: &Ui, title: &str, scale: f32) -> TreeUpdate {
             Kind::Card => Role::Group,
             Kind::Dialog => Role::Dialog,
             Kind::Toast => Role::Status,
+            Kind::Image(_) => Role::Image,
+            Kind::Graph(_) => Role::Figure,
+            Kind::Editor(_) => Role::MultilineTextInput,
         };
         let mut n = Node::new(role);
         match &w.kind {
@@ -52,6 +55,10 @@ pub(crate) fn tree(ui: &Ui, title: &str, scale: f32) -> TreeUpdate {
                 n.set_max_numeric_value(100.0);
             }
             Kind::Field(b) => n.set_value(b.text()),
+            Kind::Editor(view) => {
+                let lines: Vec<&str> = view.lines.iter().map(|l| l.text.as_str()).collect();
+                n.set_value(lines.join("\n"));
+            }
             Kind::Tab { selected, .. } | Kind::Item { selected } => n.set_selected(*selected),
             _ => {}
         }

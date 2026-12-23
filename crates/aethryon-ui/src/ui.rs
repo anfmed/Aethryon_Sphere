@@ -28,7 +28,28 @@ pub enum Kind {
     Card,
     Dialog,
     Toast,
+    Image(std::path::PathBuf),
+    /// Samples from 0.0 to 1.0, oldest first.
+    Graph(Vec<f32>),
+    Editor(Box<EditorView>),
 }
+
+/// The visible part of a multi-line editor.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct EditorView {
+    pub lines: Vec<EditorLine>,
+    /// Selected text, for the clipboard.
+    pub selected: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct EditorLine {
+    pub text: String,
+    pub caret: Option<usize>,
+    pub marked: (usize, usize),
+}
+
+pub const LINE: f32 = 20.0;
 
 impl Kind {
     pub fn focusable(&self) -> bool {
@@ -40,6 +61,8 @@ impl Kind {
                 | Self::Card
                 | Self::Dialog
                 | Self::Toast
+                | Self::Image(_)
+                | Self::Graph(_)
         )
     }
 }
@@ -62,6 +85,12 @@ pub enum Action {
     Edited(u64, TextBuffer),
     /// Escape or an outside click while a menu or dialog is open.
     Dismiss,
+    /// Navigation or editing key in an editor; the flag is Shift.
+    Key(u64, Key, bool),
+    /// Text typed or pasted into an editor.
+    Typed(u64, String),
+    /// Pointer placed in an editor: visible line, byte offset, extend the selection.
+    Point(u64, usize, usize, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,8 +201,8 @@ impl Ui {
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Option<Action> {
         let pressed = self.pressed.take()?;
         let w = self.get(pressed)?;
-        let click =
-            self.at(x, y) == Some(pressed) && !matches!(w.kind, Kind::Slider(_) | Kind::Field(_));
+        let click = self.at(x, y) == Some(pressed)
+            && !matches!(w.kind, Kind::Slider(_) | Kind::Field(_) | Kind::Editor(_));
         click.then_some(Action::Activated(pressed))
     }
 
@@ -192,8 +221,12 @@ impl Ui {
 
     pub fn key(&mut self, key: Key, shift: bool) -> Option<Action> {
         self.keyboard = true;
+        let editing = self
+            .focus
+            .and_then(|f| self.get(f))
+            .is_some_and(|w| matches!(w.kind, Kind::Editor(_)));
         match key {
-            Key::Tab => {
+            Key::Tab if !editing || shift => {
                 self.move_focus(if shift { -1 } else { 1 });
                 return None;
             }
@@ -203,6 +236,9 @@ impl Ui {
         let id = self.focus?;
         let w = self.widgets.iter().find(|w| w.id == id && w.enabled)?;
         match (&w.kind, key) {
+            // Tab types spaces; Shift+Tab leaves the editor.
+            (Kind::Editor(_), Key::Tab) => Some(Action::Typed(id, "    ".into())),
+            (Kind::Editor(_), _) => Some(Action::Key(id, key, shift)),
             (Kind::Field(buffer), _) => {
                 let mut b = buffer.clone();
                 match key {
@@ -239,6 +275,9 @@ impl Ui {
     /// Typed or pasted text for the focused field.
     pub fn insert(&mut self, s: &str) -> Option<Action> {
         let w = self.get(self.focus?)?;
+        if matches!(w.kind, Kind::Editor(_)) {
+            return Some(Action::Typed(w.id, s.into()));
+        }
         let Kind::Field(buffer) = &w.kind else {
             return None;
         };
@@ -367,8 +406,63 @@ impl Ui {
                     selection: t.accent,
                     on_selection: t.on_accent,
                     caret: focused.then(|| b.caret()),
-                    anchor: b.anchor(),
+                    marked: if focused {
+                        (b.caret().min(b.anchor()), b.caret().max(b.anchor()))
+                    } else {
+                        (0, 0)
+                    },
+                    mono: false,
                 });
+            }
+            Kind::Image(path) => out.push(Cmd::Image {
+                rect: r,
+                path: path.clone(),
+            }),
+            Kind::Graph(samples) => {
+                out.push(fill(r, RADIUS, t.surface));
+                out.push(stroke(r, RADIUS, t.border, 1.0));
+                let inner = r.inset(4.0, 4.0);
+                let step = inner.w / (samples.len().max(2) - 1) as f32;
+                let at = |i: usize, v: f32| {
+                    (
+                        inner.x + i as f32 * step,
+                        inner.y + inner.h * (1.0 - v.clamp(0.0, 1.0)),
+                    )
+                };
+                for (i, pair) in samples.windows(2).enumerate() {
+                    let (from, to) = (at(i, pair[0]), at(i + 1, pair[1]));
+                    out.push(Cmd::Line {
+                        from,
+                        to,
+                        color: t.accent,
+                        width: 2.0,
+                    });
+                }
+                let title = Rect::new(r.x + SPACE, r.y, r.w - SPACE, 24.0);
+                out.push(text(title, t.text, false));
+            }
+            Kind::Editor(view) => {
+                let focused = self.focus == Some(w.id);
+                out.push(fill(r, RADIUS, t.surface));
+                out.push(stroke(
+                    r,
+                    RADIUS,
+                    if focused { t.accent } else { t.border },
+                    1.0,
+                ));
+                for (i, line) in view.lines.iter().enumerate() {
+                    let y = r.y + 4.0 + i as f32 * LINE;
+                    out.push(Cmd::Field {
+                        rect: Rect::new(r.x + SPACE, y, r.w - 2.0 * SPACE, LINE),
+                        text: line.text.clone(),
+                        color: ink,
+                        selection: t.accent,
+                        on_selection: t.on_accent,
+                        caret: line.caret.filter(|_| focused),
+                        marked: line.marked,
+                        mono: true,
+                    });
+                }
             }
             Kind::Tab {
                 selected,

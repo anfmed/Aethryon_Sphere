@@ -4,13 +4,19 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod app;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod archive;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod details;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod jobs;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod ops;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use aethryon_ui::{Action, Ui};
     use aethryon_window::{App, Command, Options, Response, run};
-    use app::{Effect, Files};
+    use app::{Files, Ops};
 
     struct Window(Files);
 
@@ -19,17 +25,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             self.0.build(ui, width, height);
         }
         fn handle(&mut self, action: Action) -> Response {
-            let result = match self.0.handle(action) {
-                Effect::None => Ok(()),
-                Effect::Open(path) => aethryon_platform::open(&path),
-                Effect::Recycle(path) => {
-                    aethryon_platform::recycle(&path).map(|()| self.0.refresh())
-                }
-            };
-            if let Err(e) = result {
+            if let Some(path) = self.0.handle(action)
+                && let Err(e) = aethryon_platform::open(&path)
+            {
                 self.0.status = e.to_string();
             }
             Response::Redraw
+        }
+        fn modifiers(&mut self, control: bool, shift: bool) {
+            self.0.modifiers(control, shift);
+        }
+        fn can_close(&mut self) -> bool {
+            // Cancel first, so no half-written file is left behind.
+            self.0.stop();
+            !self.0.busy()
         }
         fn command(&mut self, command: Command) -> Response {
             match command {
@@ -52,12 +61,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map_or_else(std::env::current_dir, std::path::absolute)?;
+    let ops = Ops {
+        copy: |from, to, progress| {
+            aethryon_platform::copy_file(from, to, &|delta| {
+                progress
+                    .done
+                    .fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
+                !progress.cancelled()
+            })
+        },
+        recycle: |path| aethryon_platform::recycle(path).map_err(std::io::Error::other),
+    };
     let options = Options {
         title: "Aethryon Files".into(),
+        width: 900,
+        height: 560,
         tick_ms: 200,
         ..Options::default()
     };
-    run(Box::new(Window(Files::new(start))), options)?;
+    run(Box::new(Window(Files::new(start, ops))), options)?;
     Ok(())
 }
 

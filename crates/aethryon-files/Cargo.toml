@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 aethryon-core.workspace = true
 aethryon-ui.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 aethryon-platform.workspace = true

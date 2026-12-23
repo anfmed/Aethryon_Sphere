@@ -6,7 +6,7 @@ use accesskit::{ActionData, ActionRequest, TreeUpdate};
 use accesskit_windows::SubclassingAdapter;
 use aethryon_platform::{Appearance, system_color};
 use aethryon_ui::theme::{self, BODY, Color, SPACE, Theme};
-use aethryon_ui::{Action, Key, Kind, TextBuffer, Ui};
+use aethryon_ui::{Action, Key, Kind, LINE, Rect, TextBuffer, Ui};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::*;
@@ -37,6 +37,8 @@ pub enum Command {
     Refresh,
     Escape,
     Hotkey(i32),
+    /// Ctrl plus an upper-case letter.
+    Shortcut(u8),
 }
 
 pub trait App {
@@ -52,6 +54,12 @@ pub trait App {
     }
     /// Positive steps scroll towards the end.
     fn scroll(&mut self, _steps: i32) {}
+    /// Modifier keys held during the action about to be handled.
+    fn modifiers(&mut self, _control: bool, _shift: bool) {}
+    /// Return false to refuse closing for now, for example while files are moving.
+    fn can_close(&mut self) -> bool {
+        true
+    }
     fn command(&mut self, _command: Command) -> Response {
         Response::Redraw
     }
@@ -191,11 +199,13 @@ impl State {
             unsafe { target.Resize(&size) }.and_then(|()| self.renderer.draw(target, &cmds));
         if drawn.is_err() {
             self.target = None; // Recreated on the next paint (device loss).
+            self.renderer.forget_images();
         }
         drawn
     }
 
     fn apply(&mut self, hwnd: HWND, action: Option<Action>) {
+        self.app.modifiers(key_down(VK_CONTROL), key_down(VK_SHIFT));
         if let Some(a) = action
             && self.app.handle(a) == Response::Quit
         {
@@ -213,11 +223,29 @@ impl State {
         let r = w.rect.inset(SPACE, 0.0);
         let at = self
             .renderer
-            .hit_text(buffer.text(), r, BODY, x - r.x)
+            .hit_text(buffer.text(), r, BODY, x - r.x, false)
             .ok()?;
         let mut b: TextBuffer = buffer.clone();
         b.place(at, key_down(VK_SHIFT));
         Some(Action::Edited(w.id, b))
+    }
+
+    /// Maps a pointer position in an editor to a line and offset.
+    fn pointer_editor(&self, x: f32, y: f32, extend: bool) -> Option<Action> {
+        let w = self.ui.get(self.ui.pressed?)?;
+        let Kind::Editor(view) = &w.kind else {
+            return None;
+        };
+        let row = ((y - w.rect.y - 4.0) / LINE).max(0.0) as usize;
+        let row = row.min(view.lines.len().checked_sub(1)?);
+        let left = w.rect.x + SPACE;
+        let area = Rect::new(left, 0.0, w.rect.w - 2.0 * SPACE, LINE);
+        let text = &view.lines.get(row)?.text;
+        let at = self
+            .renderer
+            .hit_text(text, area, BODY, x - left, true)
+            .ok()?;
+        Some(Action::Point(w.id, row, at, extend))
     }
 
     fn command(&mut self, hwnd: HWND, command: Command) {
@@ -233,7 +261,7 @@ impl State {
             .ui
             .focus
             .and_then(|f| self.ui.get(f))
-            .is_some_and(|w| matches!(w.kind, Kind::Field(_)));
+            .is_some_and(|w| matches!(w.kind, Kind::Field(_) | Kind::Editor(_)));
         let modal = self.ui.widgets.iter().any(|w| w.layer > 0);
         let command = match vk {
             VK_F5 => Some(Command::Refresh),
@@ -253,16 +281,27 @@ impl State {
             return;
         }
         let ctrl = key_down(VK_CONTROL) && !key_down(VK_MENU);
-        if ctrl {
-            let field = self
-                .ui
-                .focus
-                .and_then(|f| self.ui.get(f))
-                .and_then(|w| match &w.kind {
-                    Kind::Field(b) => Some(b.selected().to_string()),
-                    _ => None,
-                });
-            let Some(selected) = field else { return };
+        let field = self
+            .ui
+            .focus
+            .and_then(|f| self.ui.get(f))
+            .and_then(|w| match &w.kind {
+                Kind::Field(b) => Some(b.selected().to_string()),
+                Kind::Editor(view) => Some(view.selected.clone()),
+                _ => None,
+            });
+        let letter = u8::try_from(vk.0).ok().filter(|c| c.is_ascii_uppercase());
+        if ctrl
+            && let Some(c) = letter
+            && (field.is_none() || !matches!(c, b'A' | b'C' | b'X' | b'V'))
+        {
+            self.command(hwnd, Command::Shortcut(c));
+            return;
+        }
+        if ctrl
+            && letter.is_some()
+            && let Some(selected) = field
+        {
             let action = match vk.0 as u8 {
                 b'A' => self.ui.key(Key::SelectAll, false),
                 b'C' | b'X' if !selected.is_empty() => {
@@ -374,6 +413,7 @@ fn message(state: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> b
         WM_SIZE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => state.rebuild(hwnd),
         WM_DPICHANGED => {
             state.target = None;
+            state.renderer.forget_images();
             // SAFETY: for this message `lp` points to the suggested rectangle.
             let r = unsafe { *(lp.0 as *const RECT) };
             // SAFETY: the resulting WM_SIZE re-enters and is rebuilt below.
@@ -394,12 +434,18 @@ fn message(state: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> b
             // SAFETY: capture for our own window.
             unsafe { SetCapture(hwnd) };
             let action = state.ui.pointer_down(x, y);
-            let action = state.pointer_text(x).or(action);
+            let action = state
+                .pointer_text(x)
+                .or_else(|| state.pointer_editor(x, y, key_down(VK_SHIFT)))
+                .or(action);
             state.apply(hwnd, action);
         }
         WM_MOUSEMOVE => {
             let before = state.ui.hover;
-            let action = state.ui.pointer_move(x, y);
+            let action = state
+                .ui
+                .pointer_move(x, y)
+                .or_else(|| state.pointer_editor(x, y, true));
             if action.is_some() || state.ui.hover != before {
                 state.apply(hwnd, action);
             }
@@ -440,6 +486,14 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     if msg == WM_DESTROY {
         // SAFETY: ends this thread's message loop.
         unsafe { PostQuitMessage(0) };
+        return LRESULT(0);
+    }
+    if msg == WM_CLOSE
+        && let Some(cell) = cell
+        && let Ok(mut state) = cell.try_borrow_mut()
+        && !state.app.can_close()
+    {
+        state.rebuild(hwnd);
         return LRESULT(0);
     }
     // The adapter must be removed while the window still exists.

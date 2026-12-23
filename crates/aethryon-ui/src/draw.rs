@@ -55,7 +55,12 @@ pub enum Cmd {
         bold: bool,
         centered: bool,
     },
-    /// Editable text. `caret` and `anchor` are byte offsets; the range between is selected.
+    /// An image file scaled to fit inside `rect`.
+    Image {
+        rect: Rect,
+        path: std::path::PathBuf,
+    },
+    /// Editable text. `caret` and `marked` are byte offsets.
     Field {
         rect: Rect,
         text: String,
@@ -63,6 +68,8 @@ pub enum Cmd {
         selection: Color,
         on_selection: Color,
         caret: Option<usize>,
-        anchor: usize,
+        marked: (usize, usize),
+        /// Fixed-width font, so columns line up.
+        mono: bool,
     },
 }

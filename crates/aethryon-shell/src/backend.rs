@@ -7,7 +7,7 @@ use aethryon_platform as os;
 use aethryon_ui::{Action, Ui};
 use aethryon_window::{App, Command, Options, Response};
 
-use crate::model::{RestartPolicy, index};
+use crate::model::{RestartPolicy, Shortcut, index};
 use crate::views::{self, Launcher};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -193,6 +193,22 @@ pub fn launcher() -> Outcome {
         .collect();
     let mut launcher = Launcher::default();
     launcher.apps = index(&roots);
+    // Aethryon's own programs sit beside this one and have no Start Menu entry yet.
+    let exe = std::env::current_exe()?;
+    for (name, file) in [
+        ("Aethryon Files", "aethryon-files.exe"),
+        ("Aethryon System", "aethryon-system.exe"),
+        ("Aethryon Calculator", "aethryon-calc.exe"),
+        ("Aethryon Notepad", "aethryon-notepad.exe"),
+    ] {
+        let path = exe.with_file_name(file);
+        if path.exists() {
+            launcher.apps.push(Shortcut {
+                name: name.into(),
+                path,
+            });
+        }
+    }
     let options = Options {
         title: "Aethryon Start".into(),
         width: 420,

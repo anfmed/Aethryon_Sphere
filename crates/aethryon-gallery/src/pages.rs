@@ -69,6 +69,7 @@ impl Gallery {
     pub fn handle(&mut self, action: Action) -> bool {
         match action {
             Action::Dismiss => self.overlay = Overlay::None,
+            Action::Key(..) | Action::Typed(..) | Action::Point(..) => {}
             Action::Slid(_, v) => self.volume = v,
             Action::Edited(_, b) => self.name = b,
             Action::Activated(id) => match id {

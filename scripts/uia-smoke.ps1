@@ -23,19 +23,47 @@ function Find($app, [string]$window, [string]$name) {
     throw "UI Automation element not found in ${window}: $name"
 }
 
+# Buttons support Invoke; tabs and list items only support SelectionItem.
 function Press($element) {
-    $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $pattern = $null
+    if ($element.TryGetCurrentPattern(
+            [System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    }
+    else {
+        $element.GetCurrentPattern(
+            [System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
 }
+
+# Waits until a tab reports itself selected.
+function Wait-Selected($element) {
+    $property = [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty
+    foreach ($i in 1..50) {
+        if ($element.GetCurrentPropertyValue($property)) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "not selected: $($element.Current.Name)"
+}
+
+# Every program is tried, so one run reports every failure.
+$failures = @()
 
 function Test-App([string]$exe, [string[]]$arguments, [scriptblock]$steps) {
     $start = @{ FilePath = "./target/release/$exe.exe"; PassThru = $true }
     if ($arguments) { $start.ArgumentList = $arguments }
-    $app = Start-Process @start
+    $app = $null
     try {
+        $app = Start-Process @start
+        $null = $app.Handle # Keeps ExitCode readable after the process ends.
         & $steps $app
         Write-Host "$exe $arguments passed"
     }
-    finally { if (-not $app.HasExited) { $app.Kill() } }
+    catch {
+        Write-Host "$exe $arguments FAILED: $_"
+        $script:failures += "$exe $arguments"
+    }
+    finally { if ($app -and -not $app.HasExited) { $app.Kill() } }
 }
 
 Test-App 'aethryon-gallery' @() {
@@ -50,8 +78,19 @@ Test-App 'aethryon-files' @("$env:GITHUB_WORKSPACE") {
 }
 Test-App 'aethryon-system' @() {
     param($app)
-    Press (Find $app 'system' 'Services')
-    Find $app 'system' 'Filter' | Out-Null
+    $tab = Find $app 'system' 'Services'
+    Press $tab
+    Wait-Selected $tab
+}
+Test-App 'aethryon-calc' @() {
+    param($app)
+    foreach ($key in '7', '-', '3', '=') { Press (Find $app 'calculator' $key) }
+    Find $app 'calculator' '7-3 = 4' | Out-Null
+}
+Test-App 'aethryon-notepad' @() {
+    param($app)
+    Find $app 'notepad' 'Document' | Out-Null
+    Press (Find $app 'notepad' 'Find next')
 }
 Test-App 'aethryon-shell' @('--launcher') {
     param($app)
@@ -63,3 +102,5 @@ Test-App 'aethryon-shell' @('--bar') {
     if (-not $app.WaitForExit(5000)) { throw 'bar did not exit' }
     if ($app.ExitCode -ne 0) { throw "bar exit code $($app.ExitCode)" }
 }
+
+if ($failures) { throw "failed: $($failures -join ', ')" }

@@ -13,10 +13,16 @@ fn wide(s: &str) -> Vec<u16> {
 }
 mod appearance;
 pub use appearance::{Appearance, system_color, working_set_bytes};
+mod copy;
+mod dialogs;
+mod perf;
 mod process;
 mod services;
 mod shell;
 mod windows;
+pub use copy::copy_file;
+pub use dialogs::{pick_file, replace_file};
+pub use perf::{Counters, memory_use};
 pub use process::{Process, end_process, processes};
 pub use services::{Service, services};
 pub use shell::{local_time, open, recycle, user_startup_entries};

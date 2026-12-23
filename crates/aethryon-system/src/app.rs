@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use aethryon_ui::theme::{CONTROL, SPACE};
 use aethryon_ui::{Action, Icon, Kind, List, Rect, TextBuffer, Ui};
 
-const TAB: u64 = 1; // ..4
+const TAB: u64 = 1; // ..5
 const FILTER: u64 = 10;
 const ACT: u64 = 11;
 const SORT: u64 = 12;
@@ -19,6 +19,7 @@ pub enum Page {
     Services,
     Startup,
     Summary,
+    Performance,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -44,6 +45,7 @@ pub struct System {
     pub page: Page,
     pub rows: Vec<Row>,
     pub by_name: bool,
+    pub history: crate::perf::History,
     pub status: String,
     filter: TextBuffer,
     list: List,
@@ -118,12 +120,13 @@ impl System {
             }
             Action::Dismiss => self.confirm = None,
             Action::Activated(id) => match id {
-                TAB..=4 => {
+                TAB..=5 => {
                     self.page = [
                         Page::Processes,
                         Page::Services,
                         Page::Startup,
                         Page::Summary,
+                        Page::Performance,
                     ][(id - TAB) as usize];
                     self.list.reset();
                     self.rows.clear();
@@ -160,12 +163,14 @@ impl System {
             ("Services", Icon::Surfaces),
             ("Startup", Icon::Check),
             ("Summary", Icon::Tokens),
+            ("Performance", Icon::Controls),
         ];
         let pages = [
             Page::Processes,
             Page::Services,
             Page::Startup,
             Page::Summary,
+            Page::Performance,
         ];
         for (i, ((label, icon), page)) in tabs.into_iter().zip(pages).enumerate() {
             let kind = Kind::Tab {
@@ -181,6 +186,21 @@ impl System {
         }
         let x = 168.0;
         let wide = width - x - SPACE;
+        if self.page == Page::Performance {
+            let w = (wide - SPACE) / 2.0;
+            let h = (height - SPACE) / 4.0 - SPACE;
+            for (i, s) in self.history.series.iter().enumerate() {
+                let r = Rect::new(
+                    x + (i % 2) as f32 * (w + SPACE),
+                    SPACE + (i / 2) as f32 * (h + SPACE),
+                    w,
+                    h,
+                );
+                let title = format!("{}   {}", s.name, s.text);
+                ui.add(200 + i as u64, Kind::Graph(s.graph()), &title, r);
+            }
+            return;
+        }
         ui.add(
             FILTER,
             Kind::Field(self.filter.clone()),
@@ -276,6 +296,20 @@ mod tests {
         s.set_rows(vec![row(10, "a", 9), row(20, "b", 5)]);
         assert_eq!(s.handle(Action::Activated(ACT)), Effect::None);
         assert_eq!(s.handle(Action::Activated(CONFIRM)), Effect::EndProcess(20));
+    }
+
+    #[test]
+    fn performance_page_shows_seven_graphs() {
+        let mut s = System::default();
+        assert_eq!(s.handle(Action::Activated(TAB + 4)), Effect::Reload);
+        let mut ui = Ui::default();
+        s.build(&mut ui, 760.0, 480.0);
+        let graphs = ui
+            .widgets
+            .iter()
+            .filter(|w| matches!(w.kind, Kind::Graph(_)))
+            .count();
+        assert_eq!((s.page, graphs), (Page::Performance, 7));
     }
 
     #[test]
