@@ -7,6 +7,7 @@ use aethryon_ui::{Action, Ui};
 use aethryon_window::{App, Command, Options, Response};
 
 use crate::app::{CpuHistory, Effect, Page, Row, System};
+use crate::events;
 use crate::perf::PATHS;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -36,7 +37,15 @@ impl Window {
                 let cpu = cpu.map_or("-".into(), |c| format!("{c}%"));
                 Row {
                     key: p.pid,
-                    detail: format!("PID {}   CPU {cpu}   {memory}", p.pid),
+                    cells: {
+                        let load = p.working_set.map_or(0.0, |m| m as f32 / 1_073_741_824.0);
+                        let busy = cpu.trim_end_matches('%').parse::<f32>().unwrap_or(0.0) / 100.0;
+                        vec![
+                            (p.pid.to_string(), None),
+                            (cpu.clone(), Some(busy)),
+                            (memory.clone(), Some(load)),
+                        ]
+                    },
                     name: p.name,
                     weight: p.working_set.unwrap_or(0),
                 }
@@ -51,7 +60,7 @@ impl Window {
             .into_iter()
             .map(|name| Row {
                 name,
-                detail: "enabled".into(),
+                cells: vec![("enabled".into(), None)],
                 ..Row::default()
             })
             .collect();
@@ -69,8 +78,8 @@ impl Window {
                 rows.push(Row {
                     key,
                     name: name.into(),
-                    detail: "disabled".into(),
-                    weight: 0,
+                    cells: vec![("disabled".into(), None)],
+                    ..Row::default()
                 });
             }
         }
@@ -101,6 +110,36 @@ impl Window {
         }
     }
 
+    /// Subkeys have row key 0, values 1.
+    fn registry(&self) -> Result<Vec<Row>> {
+        let plain = |key, name: String, kind: &str, data: String| Row {
+            key,
+            name,
+            cells: vec![(kind.into(), None), (data, None)],
+            ..Row::default()
+        };
+        if self.view.key.is_empty() {
+            let roots = ["HKCU", "HKLM"];
+            return Ok(roots
+                .map(|r| plain(0, r.into(), "key", String::new()))
+                .into());
+        }
+        let (keys, values) = os::registry_list(&self.view.key)?;
+        let mut rows: Vec<Row> = keys
+            .into_iter()
+            .map(|k| plain(0, k, "key", String::new()))
+            .collect();
+        rows.extend(values.into_iter().map(|(name, kind, data)| {
+            let name = if name.is_empty() {
+                "(Default)".into()
+            } else {
+                name
+            };
+            plain(1, name, kind, data)
+        }));
+        Ok(rows)
+    }
+
     fn reload(&mut self) {
         if self.view.page == Page::Performance {
             self.sample();
@@ -108,17 +147,62 @@ impl Window {
         }
         let rows = match self.view.page {
             Page::Performance => return,
+            Page::Events => os::recent_events("System", 300).map(|list| {
+                list.iter()
+                    .enumerate()
+                    .map(|(i, xml)| {
+                        let e = events::parse(xml);
+                        let cells = vec![(e.level.into(), None), (e.id, None), (e.time, None)];
+                        Row {
+                            key: i as u32,
+                            name: e.source,
+                            cells,
+                            ..Row::default()
+                        }
+                    })
+                    .collect()
+            }),
+            Page::Registry => self.registry(),
+            Page::Devices => os::devices().map(|list| {
+                list.into_iter()
+                    .enumerate()
+                    .map(|(i, d)| Row {
+                        key: i as u32,
+                        name: d.name,
+                        cells: vec![(d.class, None)],
+                        ..Row::default()
+                    })
+                    .collect()
+            }),
+            Page::Disks => Ok(os::volumes()
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let used = 1.0 - v.free as f32 / v.total.max(1) as f32;
+                    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1_073_741_824.0);
+                    Row {
+                        key: i as u32,
+                        name: format!("{}  {}", v.root, v.label),
+                        cells: vec![
+                            (v.format, None),
+                            (gb(v.free), None),
+                            (gb(v.total), None),
+                            (format!("{:.0}%", used * 100.0), Some(used)),
+                        ],
+                        ..Row::default()
+                    }
+                })
+                .collect()),
             Page::Processes => self.processes(),
             Page::Services => os::services().map(|list| {
                 list.into_iter()
                     .enumerate()
                     .map(|(i, s)| Row {
-                        key: i as u32,
-                        detail: format!(
-                            "{}   {}",
-                            if s.running { "running" } else { "stopped" },
-                            s.name
-                        ),
+                        key: i as u32 * 2 + u32::from(s.running),
+                        cells: vec![
+                            (if s.running { "running" } else { "stopped" }.into(), None),
+                            (s.name, None),
+                        ],
                         name: s.display,
                         weight: 0,
                     })
@@ -134,11 +218,11 @@ impl Window {
                 ]
                 .into_iter()
                 .enumerate()
-                .map(|(k, (name, detail))| Row {
+                .map(|(k, (name, value))| Row {
                     key: k as u32,
                     name: name.into(),
-                    detail,
-                    weight: 0,
+                    cells: vec![(value, None)],
+                    ..Row::default()
                 })
                 .collect()
             }),
@@ -160,6 +244,7 @@ impl App for Window {
             Effect::Reload => Ok(()),
             Effect::EndProcess(pid) => os::end_process(pid),
             Effect::SetStartup(name, enable) => self.set_startup(&name, enable),
+            Effect::SetService(name, run) => os::set_service_running(&name, run),
         };
         self.reload();
         if let Err(e) = result {

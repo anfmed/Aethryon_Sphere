@@ -1,5 +1,5 @@
 use aethryon_ui::theme::{CONTROL, SPACE};
-use aethryon_ui::{Action, Kind, List, Rect, TextBuffer, Ui};
+use aethryon_ui::{Action, KeyStyle, Kind, List, Rect, TextBuffer, Ui};
 
 use crate::eval::{evaluate, show};
 
@@ -66,43 +66,55 @@ impl Calculator {
     }
 
     pub fn build(&self, ui: &mut Ui, width: f32, height: f32) {
-        let left = (width * 0.6).max(240.0);
+        let left = if width >= 480.0 { width - 200.0 } else { width };
         let full = left - 2.0 * SPACE;
+        let text = self.input.text();
+        let result = if !self.message.is_empty() {
+            self.message.clone()
+        } else {
+            evaluate(text).map_or_else(|_| "0".into(), show)
+        };
+        let previous = self
+            .history
+            .first()
+            .map_or(String::new(), |h| format!("{} = {}", h.0, h.1));
+        ui.add(
+            2,
+            Kind::Display(previous),
+            &result,
+            Rect::new(SPACE, 4.0, full, 84.0),
+        );
         ui.add(
             FIELD,
             Kind::Field(self.input.clone()),
-            "Expression",
-            Rect::new(SPACE, SPACE, full, CONTROL),
+            "Type an expression",
+            Rect::new(SPACE, 96.0, full, CONTROL),
         );
-        ui.add(
-            2,
-            Kind::Label,
-            &self.message,
-            Rect::new(SPACE, 44.0, full, 24.0),
-        );
-        let w = (full - 3.0 * SPACE) / 4.0;
-        let h = ((height - 72.0) / 5.0 - SPACE).max(24.0);
+        let w = (full - 3.0 * 6.0) / 4.0;
+        let h = ((height - 136.0 - SPACE) / 5.0 - 6.0).max(24.0);
         for (i, key) in KEYS.into_iter().enumerate() {
             let r = Rect::new(
-                SPACE + (i % 4) as f32 * (w + SPACE),
-                72.0 + (i / 4) as f32 * (h + SPACE),
+                SPACE + (i % 4) as f32 * (w + 6.0),
+                136.0 + (i / 4) as f32 * (h + 6.0),
                 w,
                 h,
             );
-            ui.add(
-                KEY + i as u64,
-                Kind::Button {
-                    primary: key == "=",
-                    danger: false,
-                },
-                key,
-                r,
-            );
+            let style = match key {
+                "=" => KeyStyle::Equals,
+                "C" => KeyStyle::Clear,
+                "(" | ")" | "%" | "÷" | "×" | "-" | "+" => KeyStyle::Operator,
+                _ => KeyStyle::Digit,
+            };
+            ui.add(KEY + i as u64, Kind::Key(style), key, r);
         }
-        let area = Rect::new(left, SPACE, width - left - SPACE, height - 2.0 * SPACE);
-        self.list.build(ui, ROW, area, self.history.len(), |i| {
-            format!("{} = {}", self.history[i].0, self.history[i].1)
-        });
+        if width >= 480.0 {
+            let card = Rect::new(left, 4.0, width - left - SPACE, height - 12.0);
+            ui.add(3, Kind::Card, "History", card);
+            let area = Rect::new(card.x + 6.0, card.y + 40.0, card.w - 12.0, card.h - 48.0);
+            self.list.build(ui, ROW, area, self.history.len(), |i| {
+                format!("{} = {}", self.history[i].0, self.history[i].1)
+            });
+        }
     }
 }
 
@@ -127,5 +139,33 @@ mod tests {
             (c.message.as_str(), c.history.len()),
             ("cannot divide by zero", 1)
         );
+    }
+}
+
+#[cfg(test)]
+mod design_preview {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs PREVIEW_DIR"]
+    fn dump() {
+        let Ok(out) = std::env::var("PREVIEW_DIR") else {
+            return;
+        };
+        let mut ui = Ui::default();
+
+        let mut c = Calculator::default();
+        for e in ["200+10%", "1280*0.2"] {
+            c.handle(Action::Edited(FIELD, TextBuffer::new(e)));
+            c.handle(Action::Activated(FIELD));
+        }
+        c.build(&mut ui, 600.0, 500.0);
+        ui.frame("Aethryon Calculator", 600.0);
+        let cmds = ui.paint(&aethryon_ui::theme::DARK, 600.0, 540.0);
+        std::fs::write(
+            format!("{out}/calc.json"),
+            aethryon_ui::preview::json(&cmds),
+        )
+        .unwrap();
     }
 }

@@ -1,7 +1,6 @@
-# Project status, 2026-12-23
+# Project status, 2026-12-24
 
-- Batch 1 (five items, [BATCH-1.md](BATCH-1.md)) is written and delivered in one zip.
-- Latest CI: failed in the UI Automation smoke test (test script error, fixed here). Not rerun.
-- No Windows code added since that run has executed.
-- Next: one push; send any CI log; then try the programs on test files.
-- M3 to M6 still have missing phases; see [MILESTONES.md](MILESTONES.md).
+- Latest CI run: failed in the UI Automation smoke test (script error, since fixed). Not rerun.
+- Since then: batch 1, the redesign with five styles, and the programs and pages in MILESTONES.md.
+  All of that Windows code has never run.
+- Next: push once, fix CI findings, try by hand, then continue the Missing column.

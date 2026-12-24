@@ -36,6 +36,12 @@ pub(crate) fn tree(ui: &Ui, title: &str, scale: f32) -> TreeUpdate {
             Kind::Card => Role::Group,
             Kind::Dialog => Role::Dialog,
             Kind::Toast => Role::Status,
+            Kind::Nav { .. } => Role::Tab,
+            Kind::Tool { .. } | Kind::Key(_) | Kind::Tile { .. } | Kind::Caption(_) => Role::Button,
+            Kind::Display(_) => Role::Status,
+            Kind::Header(_) => Role::ColumnHeader,
+            Kind::Row(_) => Role::ListBoxOption,
+            Kind::Title => Role::TitleBar,
             Kind::Image(_) => Role::Image,
             Kind::Graph(_) => Role::Figure,
             Kind::Editor(_) => Role::MultilineTextInput,
@@ -59,7 +65,16 @@ pub(crate) fn tree(ui: &Ui, title: &str, scale: f32) -> TreeUpdate {
                 let lines: Vec<&str> = view.lines.iter().map(|l| l.text.as_str()).collect();
                 n.set_value(lines.join("\n"));
             }
-            Kind::Tab { selected, .. } | Kind::Item { selected } => n.set_selected(*selected),
+            Kind::Tab { selected, .. } | Kind::Item { selected } | Kind::Nav { selected, .. } => {
+                n.set_selected(*selected);
+            }
+            Kind::Row(row) => {
+                n.set_selected(row.selected);
+                // Columns are read after the name.
+                let mut all = vec![w.label.clone()];
+                all.extend(row.cells.iter().map(|c| c.text.clone()));
+                n.set_description(all.join(", "));
+            }
             _ => {}
         }
         if !w.enabled {

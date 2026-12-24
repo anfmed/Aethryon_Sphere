@@ -27,8 +27,29 @@ impl Rect {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
+    /// A translucent fill.
+    Glass {
+        rect: Rect,
+        radius: f32,
+        color: Color,
+        alpha: f32,
+    },
+    /// Left-to-right linear gradient.
+    Gradient {
+        rect: Rect,
+        radius: f32,
+        from: Color,
+        to: Color,
+    },
     Fill {
         rect: Rect,
         radius: f32,
@@ -53,7 +74,7 @@ pub enum Cmd {
         color: Color,
         size: f32,
         bold: bool,
-        centered: bool,
+        align: Align,
     },
     /// An image file scaled to fit inside `rect`.
     Image {

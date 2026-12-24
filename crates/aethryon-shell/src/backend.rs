@@ -7,7 +7,9 @@ use aethryon_platform as os;
 use aethryon_ui::{Action, Ui};
 use aethryon_window::{App, Command, Options, Response};
 
+use crate::desks::Desks;
 use crate::model::{RestartPolicy, Shortcut, index};
+use crate::panel::Panel;
 use crate::views::{self, Launcher};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -15,11 +17,13 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 /// Restarts a crashed bar, and stops after repeated crashes. Explorer keeps running.
 pub fn supervise() -> Outcome {
     let _lock = os::InstanceLock::acquire("Aethryon.Shell")?;
+    restore_hidden();
     let logger = Logger::new(os::data_dir()?.join("shell.log"), 256 * 1024);
     let exe = std::env::current_exe()?;
     let mut policy = RestartPolicy::new(3, Duration::from_secs(60));
     loop {
         let status = Process::new(&exe).arg("--bar").status()?;
+        restore_hidden();
         if status.success() {
             return Ok(());
         }
@@ -47,6 +51,25 @@ struct Bar {
     windows: Vec<os::TopWindow>,
     active: isize,
     clock: String,
+    desks: Desks,
+}
+
+/// Writes the hidden windows first, so a crash can never lose them.
+fn remember(desks: &Desks) {
+    if let Ok(data) = os::data_dir() {
+        let _ =
+            aethryon_core::write_atomic(&data.join("hidden.txt"), desks.hidden_text().as_bytes());
+    }
+}
+
+/// Shows again whatever an earlier bar left hidden.
+fn restore_hidden() {
+    let Ok(data) = os::data_dir() else { return };
+    let file = data.join("hidden.txt");
+    for handle in Desks::parse_hidden(&std::fs::read_to_string(&file).unwrap_or_default()) {
+        os::show_window(handle, true);
+    }
+    let _ = std::fs::remove_file(file);
 }
 
 impl Bar {
@@ -77,7 +100,7 @@ impl App for Bar {
     fn build(&self, ui: &mut Ui, width: f32, _height: f32) {
         let titles: Vec<String> = self.windows.iter().map(|w| w.title.clone()).collect();
         let active = self.windows.iter().position(|w| w.handle == self.active);
-        views::bar(ui, &titles, active, &self.clock, width);
+        views::bar(ui, &titles, active, &self.clock, self.desks.current, width);
     }
     fn handle(&mut self, action: Action) -> Response {
         let Action::Activated(id) = action else {
@@ -87,7 +110,23 @@ impl App for Bar {
             views::START => start("", Some("--launcher")),
             views::FILES => start("aethryon-files.exe", None),
             views::SYSTEM => start("aethryon-system.exe", None),
-            views::EXIT => return Response::Quit,
+            views::EXIT => {
+                restore_hidden();
+                return Response::Quit;
+            }
+            views::PANEL => start("", Some("--panel")),
+            views::DESK..=9 => {
+                let open: Vec<isize> = self.windows.iter().map(|w| w.handle).collect();
+                let (hide, show) = self.desks.switch((id - views::DESK) as usize, &open);
+                remember(&self.desks);
+                for h in hide {
+                    os::show_window(h, false);
+                }
+                for h in show {
+                    os::show_window(h, true);
+                }
+                self.refresh();
+            }
             _ => {
                 let index = id
                     .checked_sub(views::WINDOW)
@@ -111,7 +150,7 @@ impl App for Bar {
         let titles: Vec<String> = self.windows.iter().map(|w| w.title.clone()).collect();
         // Lay out at the real width to find the button under the pointer.
         let width = os::screen_width_dips(self.window);
-        views::bar(&mut ui, &titles, None, "", width);
+        views::bar(&mut ui, &titles, None, "", self.desks.current, width);
         let hit = ui.at(x, 20.0).and_then(|id| id.checked_sub(views::WINDOW));
         let Some(w) = hit.and_then(|i| self.windows.get(i as usize)).cloned() else {
             return;
@@ -150,7 +189,7 @@ impl App for Bar {
 pub fn bar() -> Outcome {
     let options = Options {
         title: "Aethryon Bar".into(),
-        height: 44,
+        height: 50,
         bar: true,
         tick_ms: 500,
         // Win+Alt+Left, Right, Up, Down
@@ -158,6 +197,8 @@ pub fn bar() -> Outcome {
         ..Options::default()
     };
     aethryon_window::run(Box::<Bar>::default(), options)?;
+    // However the bar was closed, nothing stays hidden.
+    restore_hidden();
     Ok(())
 }
 
@@ -200,6 +241,12 @@ pub fn launcher() -> Outcome {
         ("Aethryon System", "aethryon-system.exe"),
         ("Aethryon Calculator", "aethryon-calc.exe"),
         ("Aethryon Notepad", "aethryon-notepad.exe"),
+        ("Aethryon Terminal", "aethryon-terminal.exe"),
+        ("Aethryon Settings", "aethryon-settings.exe"),
+        ("Aethryon Clipboard", "aethryon-clipboard.exe"),
+        ("Aethryon Emoji", "aethryon-emoji.exe"),
+        ("Aethryon Photos", "aethryon-photos.exe"),
+        ("Aethryon Screenshot", "aethryon-screenshot.exe"),
     ] {
         let path = exe.with_file_name(file);
         if path.exists() {
@@ -211,10 +258,50 @@ pub fn launcher() -> Outcome {
     }
     let options = Options {
         title: "Aethryon Start".into(),
-        width: 420,
+        width: 640,
         height: 520,
         ..Options::default()
     };
     aethryon_window::run(Box::new(Search(launcher)), options)?;
+    Ok(())
+}
+
+struct Quick(Panel);
+
+impl App for Quick {
+    fn build(&self, ui: &mut Ui, width: f32, height: f32) {
+        self.0.build(ui, width, height);
+    }
+    fn handle(&mut self, action: Action) -> Response {
+        match self.0.handle(action) {
+            Some(crate::panel::Effect::Volume(step)) => os::volume(step),
+            Some(crate::panel::Effect::Open(address)) => {
+                let _ = os::open(std::path::Path::new(address));
+            }
+            None => {}
+        }
+        Response::Redraw
+    }
+    fn command(&mut self, command: Command) -> Response {
+        if command == Command::Escape {
+            Response::Quit
+        } else {
+            Response::Redraw
+        }
+    }
+}
+
+pub fn panel() -> Outcome {
+    let (year, month, day, _, _) = os::local_time();
+    let options = Options {
+        title: "Quick panel".into(),
+        width: 340,
+        height: 470,
+        ..Options::default()
+    };
+    aethryon_window::run(
+        Box::new(Quick(Panel::new(year.into(), month.into(), day.into()))),
+        options,
+    )?;
     Ok(())
 }

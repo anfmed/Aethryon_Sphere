@@ -1,6 +1,6 @@
 //! Widget list, focus, input handling and painting.
-use crate::theme::{BODY, RADIUS, SPACE, TITLE, Theme};
-use crate::{Cmd, Icon, Rect, TextBuffer};
+use crate::theme::{BODY, Color, IconStyle, RADIUS, SMALL, SPACE, TITLE, Theme, Tint};
+use crate::{Align, Cmd, Icon, Rect, TextBuffer};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
@@ -32,7 +32,60 @@ pub enum Kind {
     /// Samples from 0.0 to 1.0, oldest first.
     Graph(Vec<f32>),
     Editor(Box<EditorView>),
+    /// Sidebar entry with a coloured icon.
+    Nav {
+        selected: bool,
+        icon: Icon,
+        tint: Tint,
+    },
+    /// Toolbar button: an icon, optionally with its label.
+    Tool {
+        icon: Icon,
+        text: bool,
+    },
+    Key(KeyStyle),
+    /// Large result with the previous expression above it.
+    Display(String),
+    Header(Vec<Cell>),
+    Row(Box<RowData>),
+    /// Large launcher entry.
+    Tile {
+        icon: Icon,
+        tint: Tint,
+    },
+    Title,
+    Caption(Icon),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyStyle {
+    Digit,
+    Operator,
+    Clear,
+    Equals,
+}
+
+/// A right-aligned table column.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Cell {
+    pub text: String,
+    pub width: f32,
+    /// Shades the cell by load, 0 to 1.
+    pub heat: Option<f32>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RowData {
+    pub selected: bool,
+    pub icon: Option<(Icon, Tint)>,
+    pub cells: Vec<Cell>,
+}
+
+pub const TITLEBAR: f32 = 40.0;
+pub const CAPTION_CLOSE: u64 = u64::MAX;
+pub const CAPTION_MAX: u64 = u64::MAX - 1;
+pub const CAPTION_MIN: u64 = u64::MAX - 2;
+const CAPTION_TITLE: u64 = u64::MAX - 3;
 
 /// The visible part of a multi-line editor.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -63,6 +116,9 @@ impl Kind {
                 | Self::Toast
                 | Self::Image(_)
                 | Self::Graph(_)
+                | Self::Display(_)
+                | Self::Header(_)
+                | Self::Title
         )
     }
 }
@@ -146,7 +202,12 @@ impl Ui {
         let top = self.top();
         self.widgets
             .iter()
-            .filter(|w| w.layer == top && w.enabled && w.kind.focusable())
+            .filter(|w| {
+                w.layer == top
+                    && w.enabled
+                    && w.kind.focusable()
+                    && !matches!(w.kind, Kind::Caption(_))
+            })
             .map(|w| w.id)
             .collect()
     }
@@ -164,7 +225,12 @@ impl Ui {
         self.widgets
             .iter()
             .rev()
-            .find(|w| w.layer == top && w.enabled && w.kind.focusable() && w.rect.contains(x, y))
+            .find(|w| {
+                (w.layer == top || matches!(w.kind, Kind::Caption(_)))
+                    && w.enabled
+                    && w.kind.focusable()
+                    && w.rect.contains(x, y)
+            })
             .map(|w| w.id)
     }
 
@@ -286,11 +352,43 @@ impl Ui {
         Some(Action::Edited(w.id, b))
     }
 
+    /// Adds a title bar with window buttons and moves the content below it.
+    pub fn frame(&mut self, title: &str, width: f32) {
+        for w in &mut self.widgets {
+            w.rect.y += TITLEBAR;
+        }
+        let buttons = [
+            (CAPTION_MIN, Icon::Minimize, "Minimize"),
+            (CAPTION_MAX, Icon::Maximize, "Maximize"),
+            (CAPTION_CLOSE, Icon::Close, "Close window"),
+        ];
+        self.add(
+            CAPTION_TITLE,
+            Kind::Title,
+            title,
+            Rect::new(0.0, 0.0, width - 138.0, TITLEBAR),
+        );
+        for (i, (id, icon, label)) in buttons.into_iter().enumerate() {
+            let r = Rect::new(width - 138.0 + i as f32 * 46.0, 0.0, 46.0, TITLEBAR);
+            self.add(id, Kind::Caption(icon), label, r);
+        }
+    }
+
     pub fn paint(&self, t: &Theme, width: f32, height: f32) -> Vec<Cmd> {
-        let mut out = vec![Cmd::Fill {
-            rect: Rect::new(0.0, 0.0, width, height),
-            radius: 0.0,
-            color: t.background,
+        let whole = Rect::new(0.0, 0.0, width, height);
+        let mut out = vec![if t.glass {
+            Cmd::Glass {
+                rect: whole,
+                radius: 0.0,
+                color: t.background,
+                alpha: 0.62,
+            }
+        } else {
+            Cmd::Fill {
+                rect: whole,
+                radius: 0.0,
+                color: t.background,
+            }
         }];
         let mut order: Vec<&Widget> = self.widgets.iter().collect();
         order.sort_by_key(|w| w.layer);
@@ -302,157 +400,255 @@ impl Ui {
 
     fn paint_widget(&self, t: &Theme, w: &Widget, out: &mut Vec<Cmd>) {
         let r = w.rect;
-        let hot = self.hover == Some(w.id) || self.pressed == Some(w.id);
+        let hot = w.enabled && (self.hover == Some(w.id) || self.pressed == Some(w.id));
+        let focused = self.focus == Some(w.id);
         let ink = if w.enabled { t.text } else { t.muted };
-        let fill = |rect, radius, color| Cmd::Fill {
-            rect,
-            radius,
-            color,
+        let mut p = Painter {
+            out,
+            icons: t.icons,
+            glass: t.glass.then_some(t.surface),
+            backdrop: t.surface,
         };
-        let stroke = |rect, radius, color, width| Cmd::Stroke {
-            rect,
-            radius,
-            color,
-            width,
-        };
-        let text = |rect, color, centered| Cmd::Text {
-            rect,
-            text: w.label.clone(),
-            color,
-            size: BODY,
-            bold: false,
-            centered,
-        };
-        // Square indicator on the left, label to the right.
+        // Larger surfaces keep their proportion to the control radius.
+        let k = t.radius / RADIUS;
         let box_rect = Rect::new(r.x, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0);
-        let beside = Rect::new(r.x + 26.0, r.y, r.w - 26.0, r.h);
+        let beside = Rect::new(r.x + 28.0, r.y, r.w - 28.0, r.h);
         match &w.kind {
-            Kind::Heading => out.push(Cmd::Text {
-                rect: r,
-                text: w.label.clone(),
-                color: t.text,
-                size: TITLE,
-                bold: true,
-                centered: false,
-            }),
-            Kind::Label => out.push(text(r, t.muted, false)),
-            Kind::Button { primary, danger } => {
-                let (bg, fg) = match (w.enabled, primary, danger) {
-                    (false, ..) => (t.surface, t.muted),
-                    (_, _, true) => (t.danger, t.on_danger),
-                    (_, true, _) => (t.accent, t.on_accent),
-                    _ => (t.surface, t.text),
+            Kind::Heading => p.bold(r, &w.label, t.text, TITLE, Align::Left),
+            Kind::Label => p.text(r, &w.label, t.muted, SMALL, Align::Left),
+            Kind::Title => {
+                p.icon(Icon::Logo, Rect::new(14.0, 13.0, 14.0, 14.0), t.accent);
+                p.bold(
+                    Rect::new(36.0, r.y, r.w - 36.0, r.h),
+                    &w.label,
+                    t.muted,
+                    SMALL,
+                    Align::Left,
+                );
+            }
+            Kind::Caption(glyph) => {
+                if hot {
+                    let bg = if w.id == CAPTION_CLOSE {
+                        t.danger
+                    } else {
+                        t.hover
+                    };
+                    p.fill(r, 0.0, bg);
+                }
+                let color = if hot && w.id == CAPTION_CLOSE {
+                    t.on_danger
+                } else {
+                    t.muted
                 };
-                out.push(fill(r, RADIUS, bg));
-                out.push(stroke(r, RADIUS, t.border, if hot { 2.0 } else { 1.0 }));
-                out.push(text(r, fg, true));
+                p.plain_icon(*glyph, Rect::new(r.x + 18.0, r.y + 15.0, 10.0, 10.0), color);
+            }
+            Kind::Button { primary, danger } => {
+                if !w.enabled {
+                    p.fill(r, t.radius, t.surface);
+                    p.bold(r, &w.label, t.muted, BODY, Align::Center);
+                } else if *primary {
+                    let to = t.accent.mix(t.accent2, if hot { 0.9 } else { 0.6 });
+                    p.out.push(Cmd::Gradient {
+                        rect: r,
+                        radius: t.radius,
+                        from: t.accent,
+                        to,
+                    });
+                    p.bold(r, &w.label, t.on_accent, BODY, Align::Center);
+                } else if *danger {
+                    let bg = if hot {
+                        t.danger
+                    } else {
+                        t.raised.mix(t.danger, 0.14)
+                    };
+                    p.fill(r, t.radius, bg);
+                    let fg = if hot { t.on_danger } else { t.danger };
+                    p.bold(r, &w.label, fg, BODY, Align::Center);
+                } else {
+                    p.fill(r, t.radius, if hot { t.hover } else { t.raised });
+                    p.stroke(r, t.radius, t.border, 1.0);
+                    p.text(r, &w.label, t.text, BODY, Align::Center);
+                }
+            }
+            Kind::Tool { icon, text } => {
+                if hot {
+                    p.fill(r, t.radius, t.hover);
+                }
+                let size = 15.0;
+                let x = if *text {
+                    r.x + 9.0
+                } else {
+                    r.x + (r.w - size) / 2.0
+                };
+                p.icon(
+                    *icon,
+                    Rect::new(x, r.y + (r.h - size) / 2.0, size, size),
+                    ink,
+                );
+                if *text {
+                    p.text(
+                        Rect::new(r.x + 31.0, r.y, r.w - 31.0, r.h),
+                        &w.label,
+                        ink,
+                        SMALL,
+                        Align::Left,
+                    );
+                }
+            }
+            Kind::Key(style) => {
+                let (bg, fg) = match style {
+                    KeyStyle::Digit => (t.raised, t.text),
+                    KeyStyle::Operator => (t.raised.mix(t.accent2, 0.16), t.accent2),
+                    KeyStyle::Clear => (t.raised.mix(t.danger, 0.14), t.danger),
+                    KeyStyle::Equals => (t.accent, t.on_accent),
+                };
+                let bg = if hot { bg.mix(t.text, 0.08) } else { bg };
+                p.fill(r, 12.0 * k, bg);
+                p.bold(r, &w.label, fg, 17.0, Align::Center);
+            }
+            Kind::Display(previous) => {
+                p.fill(r, 14.0 * k, t.surface);
+                let top = Rect::new(r.x + 16.0, r.y + 8.0, r.w - 32.0, 22.0);
+                p.text(top, previous, t.muted, BODY, Align::Right);
+                let big = Rect::new(r.x + 16.0, r.y + 28.0, r.w - 32.0, r.h - 34.0);
+                p.bold(big, &w.label, t.text, 30.0, Align::Right);
             }
             Kind::Checkbox(on) => {
-                out.push(fill(box_rect, 4.0, if *on { t.accent } else { t.surface }));
-                out.push(stroke(box_rect, 4.0, t.border, if hot { 2.0 } else { 1.0 }));
+                p.fill(box_rect, 5.0, if *on { t.accent } else { t.surface });
+                p.stroke(
+                    box_rect,
+                    5.0,
+                    if *on { t.accent } else { t.outline },
+                    if hot { 2.0 } else { 1.0 },
+                );
                 if *on {
-                    icon(out, Icon::Check, box_rect.inset(2.0, 2.0), t.on_accent);
+                    p.icon(Icon::Check, box_rect.inset(2.0, 2.0), t.on_accent);
                 }
-                out.push(text(beside, ink, false));
+                p.text(beside, &w.label, ink, BODY, Align::Left);
             }
             Kind::Radio(on) => {
-                out.push(fill(box_rect, 9.0, t.surface));
-                out.push(stroke(box_rect, 9.0, t.border, if hot { 2.0 } else { 1.0 }));
+                p.fill(box_rect, 9.0, t.surface);
+                p.stroke(
+                    box_rect,
+                    9.0,
+                    if *on { t.accent } else { t.outline },
+                    if hot { 2.0 } else { 1.0 },
+                );
                 if *on {
-                    out.push(fill(box_rect.inset(4.0, 4.0), 5.0, t.accent));
+                    p.fill(box_rect.inset(4.0, 4.0), 5.0, t.accent);
                 }
-                out.push(text(beside, ink, false));
+                p.text(beside, &w.label, ink, BODY, Align::Left);
             }
             Kind::Switch(on) => {
-                let track = Rect::new(r.x, r.y + (r.h - 20.0) / 2.0, 40.0, 20.0);
-                let knob_x = if *on { track.x + 23.0 } else { track.x + 3.0 };
-                out.push(fill(track, 10.0, if *on { t.accent } else { t.surface }));
-                out.push(stroke(track, 10.0, t.border, if hot { 2.0 } else { 1.0 }));
-                let knob = Rect::new(knob_x, track.y + 3.0, 14.0, 14.0);
-                out.push(fill(knob, 7.0, if *on { t.on_accent } else { t.text }));
-                out.push(text(
+                let track = Rect::new(r.x, r.y + (r.h - 20.0) / 2.0, 38.0, 20.0);
+                p.fill(track, 10.0, if *on { t.accent } else { t.raised });
+                if !*on {
+                    p.stroke(track, 10.0, t.outline, 1.0);
+                }
+                let x = if *on { track.x + 21.0 } else { track.x + 3.0 };
+                let knob = Rect::new(x, track.y + 3.0, 14.0, 14.0);
+                p.fill(knob, 7.0, if *on { t.on_accent } else { t.muted });
+                p.text(
                     Rect::new(r.x + 48.0, r.y, r.w - 48.0, r.h),
+                    &w.label,
                     ink,
-                    false,
-                ));
+                    BODY,
+                    Align::Left,
+                );
             }
             Kind::Slider(v) | Kind::Progress(v) => {
-                let track = r.inset(SPACE, (r.h - 6.0) / 2.0);
+                let track = r.inset(SPACE, (r.h - 4.0) / 2.0);
                 let done = Rect {
                     w: track.w * v.clamp(0.0, 1.0),
                     ..track
                 };
-                out.push(fill(track, 3.0, t.border));
-                out.push(fill(done, 3.0, t.accent));
+                p.fill(track, 2.0, t.raised);
+                p.out.push(Cmd::Gradient {
+                    rect: done,
+                    radius: 2.0,
+                    from: t.accent,
+                    to: t.accent2,
+                });
                 if matches!(w.kind, Kind::Slider(_)) {
-                    let knob = Rect::new(track.x + done.w - 8.0, r.y + r.h / 2.0 - 8.0, 16.0, 16.0);
-                    out.push(fill(knob, 8.0, t.accent));
-                    out.push(stroke(knob, 8.0, t.text, if hot { 2.0 } else { 1.0 }));
+                    let knob = Rect::new(track.x + done.w - 7.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0);
+                    p.fill(knob, 7.0, t.text);
+                    if hot {
+                        p.stroke(knob, 7.0, t.accent, 2.0);
+                    }
                 }
             }
             Kind::Field(b) => {
-                let focused = self.focus == Some(w.id);
-                out.push(fill(r, RADIUS, t.surface));
-                out.push(stroke(
-                    r,
-                    RADIUS,
-                    if focused { t.accent } else { t.border },
-                    1.0,
-                ));
-                out.push(Cmd::Field {
-                    rect: r.inset(SPACE, 0.0),
+                p.fill(r, t.radius, t.surface);
+                p.stroke(r, t.radius, if focused { t.accent } else { t.border }, 1.0);
+                let inner = r.inset(10.0, 0.0);
+                if b.text().is_empty() {
+                    p.text(inner, &w.label, t.muted, BODY, Align::Left);
+                }
+                let marked = if focused {
+                    (b.caret().min(b.anchor()), b.caret().max(b.anchor()))
+                } else {
+                    (0, 0)
+                };
+                p.out.push(Cmd::Field {
+                    rect: inner,
                     text: b.text().into(),
                     color: ink,
                     selection: t.accent,
                     on_selection: t.on_accent,
                     caret: focused.then(|| b.caret()),
-                    marked: if focused {
-                        (b.caret().min(b.anchor()), b.caret().max(b.anchor()))
-                    } else {
-                        (0, 0)
-                    },
+                    marked,
                     mono: false,
                 });
             }
-            Kind::Image(path) => out.push(Cmd::Image {
+            Kind::Image(path) => p.out.push(Cmd::Image {
                 rect: r,
                 path: path.clone(),
             }),
             Kind::Graph(samples) => {
-                out.push(fill(r, RADIUS, t.surface));
-                out.push(stroke(r, RADIUS, t.border, 1.0));
-                let inner = r.inset(4.0, 4.0);
-                let step = inner.w / (samples.len().max(2) - 1) as f32;
+                p.fill(r, 14.0 * k, t.surface);
+                p.stroke(r, 14.0 * k, t.border, 1.0);
+                let (name, value) = w.label.split_once("   ").unwrap_or((w.label.as_str(), ""));
+                p.text(
+                    Rect::new(r.x + 14.0, r.y + 8.0, r.w - 28.0, 16.0),
+                    name,
+                    t.muted,
+                    SMALL,
+                    Align::Left,
+                );
+                p.bold(
+                    Rect::new(r.x + 14.0, r.y + 24.0, r.w - 28.0, 24.0),
+                    value,
+                    t.text,
+                    18.0,
+                    Align::Left,
+                );
+                let plot = Rect::new(r.x + 10.0, r.y + 52.0, r.w - 20.0, (r.h - 60.0).max(0.0));
+                let step = plot.w / (samples.len().max(2) - 1) as f32;
                 let at = |i: usize, v: f32| {
                     (
-                        inner.x + i as f32 * step,
-                        inner.y + inner.h * (1.0 - v.clamp(0.0, 1.0)),
+                        plot.x + i as f32 * step,
+                        plot.y + plot.h * (1.0 - v.clamp(0.0, 1.0)),
                     )
                 };
-                for (i, pair) in samples.windows(2).enumerate() {
-                    let (from, to) = (at(i, pair[0]), at(i + 1, pair[1]));
-                    out.push(Cmd::Line {
-                        from,
-                        to,
-                        color: t.accent,
-                        width: 2.0,
-                    });
+                let shade = t.surface.mix(t.accent, 0.16);
+                for (i, v) in samples.iter().enumerate().skip(1) {
+                    let (x, y) = at(i, *v);
+                    p.fill(
+                        Rect::new(x - step, y, step + 0.5, plot.y + plot.h - y),
+                        0.0,
+                        shade,
+                    );
                 }
-                let title = Rect::new(r.x + SPACE, r.y, r.w - SPACE, 24.0);
-                out.push(text(title, t.text, false));
+                for (i, pair) in samples.windows(2).enumerate() {
+                    p.line(at(i, pair[0]), at(i + 1, pair[1]), t.accent, 1.8);
+                }
             }
             Kind::Editor(view) => {
-                let focused = self.focus == Some(w.id);
-                out.push(fill(r, RADIUS, t.surface));
-                out.push(stroke(
-                    r,
-                    RADIUS,
-                    if focused { t.accent } else { t.border },
-                    1.0,
-                ));
+                p.fill(r, 12.0 * k, t.surface);
+                p.stroke(r, 12.0 * k, t.border, 1.0);
                 for (i, line) in view.lines.iter().enumerate() {
                     let y = r.y + 4.0 + i as f32 * LINE;
-                    out.push(Cmd::Field {
+                    p.out.push(Cmd::Field {
                         rect: Rect::new(r.x + SPACE, y, r.w - 2.0 * SPACE, LINE),
                         text: line.text.clone(),
                         color: ink,
@@ -464,78 +660,282 @@ impl Ui {
                     });
                 }
             }
-            Kind::Tab {
-                selected,
-                icon: glyph,
-            } => {
-                if *selected || hot {
-                    out.push(fill(r, RADIUS, t.surface));
-                }
+            Kind::Tab { selected, icon } | Kind::Nav { selected, icon, .. } => {
+                let tint = match &w.kind {
+                    Kind::Nav { tint, .. } => t.tint(*tint),
+                    _ if *selected => t.accent,
+                    _ => t.muted,
+                };
                 if *selected {
-                    let bar = Rect::new(r.x, r.y + 8.0, 3.0, r.h - 16.0);
-                    out.push(fill(bar, 1.5, t.accent));
+                    p.fill(r, t.radius, t.raised);
+                    p.fill(Rect::new(r.x, r.y + 9.0, 3.0, r.h - 18.0), 1.5, t.accent);
+                } else if hot {
+                    p.fill(r, t.radius, t.hover);
                 }
-                let box_ = Rect::new(r.x + 12.0, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
-                icon(out, *glyph, box_, ink);
-                out.push(text(
-                    Rect::new(r.x + 40.0, r.y, r.w - 40.0, r.h),
-                    ink,
-                    false,
-                ));
+                p.icon(
+                    *icon,
+                    Rect::new(r.x + 12.0, r.y + (r.h - 15.0) / 2.0, 15.0, 15.0),
+                    tint,
+                );
+                let at = Rect::new(r.x + 36.0, r.y, r.w - 38.0, r.h);
+                p.text(
+                    at,
+                    &w.label,
+                    if *selected { t.text } else { t.muted },
+                    BODY,
+                    Align::Left,
+                );
             }
             Kind::Item { selected } => {
-                let (bg, fg) = if *selected {
-                    (t.accent, t.on_accent)
-                } else {
-                    (t.surface, ink)
-                };
-                out.push(fill(r, RADIUS, bg));
-                if hot {
-                    out.push(stroke(r, RADIUS, t.border, 1.0));
+                if *selected {
+                    p.fill(r.inset(0.0, 1.0), t.radius, t.raised.mix(t.accent, 0.14));
+                    p.stroke(
+                        r.inset(0.0, 1.0),
+                        t.radius,
+                        t.raised.mix(t.accent, 0.55),
+                        1.0,
+                    );
+                } else if hot {
+                    p.fill(r.inset(0.0, 1.0), t.radius, t.hover);
                 }
-                out.push(text(r.inset(SPACE, 0.0), fg, false));
+                p.text(r.inset(10.0, 0.0), &w.label, ink, BODY, Align::Left);
+            }
+            Kind::Header(cells) => {
+                let mut right = r.x + r.w - 8.0;
+                for cell in cells.iter().rev() {
+                    right -= cell.width;
+                    p.text(
+                        Rect::new(right, r.y, cell.width - 8.0, r.h),
+                        &cell.text,
+                        t.muted,
+                        SMALL,
+                        Align::Right,
+                    );
+                }
+                p.text(
+                    Rect::new(r.x + 10.0, r.y, right - r.x - 10.0, r.h),
+                    &w.label,
+                    t.muted,
+                    SMALL,
+                    Align::Left,
+                );
+                p.fill(Rect::new(r.x, r.y + r.h - 1.0, r.w, 1.0), 0.0, t.border);
+            }
+            Kind::Row(row) => {
+                let inner = r.inset(0.0, 1.0);
+                if row.selected {
+                    p.fill(inner, 7.0 * k, t.raised.mix(t.accent, 0.14));
+                    p.stroke(inner, 7.0 * k, t.raised.mix(t.accent, 0.55), 1.0);
+                } else if hot {
+                    p.fill(inner, 7.0 * k, t.hover);
+                }
+                let mut right = r.x + r.w - 8.0;
+                for cell in row.cells.iter().rev() {
+                    right -= cell.width;
+                    let at = Rect::new(right, r.y, cell.width - 8.0, r.h);
+                    if let Some(heat) = cell.heat {
+                        let bg = t
+                            .background
+                            .mix(t.accent2, 0.08 + 0.34 * heat.clamp(0.0, 1.0));
+                        p.fill(
+                            Rect::new(right + 4.0, r.y + 3.0, cell.width - 6.0, r.h - 6.0),
+                            5.0,
+                            bg,
+                        );
+                    }
+                    let color = if cell.heat.is_some() { t.text } else { t.muted };
+                    p.text(at, &cell.text, color, SMALL, Align::Right);
+                }
+                let mut left = r.x + 10.0;
+                if let Some((icon, tint)) = row.icon {
+                    p.icon(
+                        icon,
+                        Rect::new(left, r.y + (r.h - 15.0) / 2.0, 15.0, 15.0),
+                        t.tint(tint),
+                    );
+                    left += 25.0;
+                }
+                p.text(
+                    Rect::new(left, r.y, right - left - 6.0, r.h),
+                    &w.label,
+                    ink,
+                    BODY,
+                    Align::Left,
+                );
+            }
+            Kind::Tile { icon, tint } => {
+                if hot || (self.keyboard && focused) {
+                    p.fill(r, 14.0 * k, t.hover);
+                }
+                let color = t.tint(*tint);
+                let badge = Rect::new(r.x + (r.w - 48.0) / 2.0, r.y + 10.0, 48.0, 48.0);
+                p.out.push(Cmd::Gradient {
+                    rect: badge,
+                    radius: 14.0 * k,
+                    from: t.raised.mix(color, 0.34),
+                    to: t.raised.mix(color, 0.12),
+                });
+                p.icon(*icon, badge.inset(13.0, 13.0), color);
+                p.text(
+                    Rect::new(r.x + 4.0, r.y + 64.0, r.w - 8.0, 20.0),
+                    &w.label,
+                    t.text,
+                    SMALL,
+                    Align::Center,
+                );
             }
             Kind::MenuItem => {
-                out.push(fill(r, 0.0, t.surface));
-                if hot || self.focus == Some(w.id) {
-                    out.push(stroke(r, RADIUS, t.accent, 2.0));
+                if hot || focused {
+                    p.fill(r, 7.0 * k, t.hover);
                 }
-                out.push(text(r.inset(SPACE, 0.0), ink, false));
+                p.text(r.inset(10.0, 0.0), &w.label, ink, BODY, Align::Left);
             }
             Kind::Card | Kind::Dialog => {
-                out.push(fill(r, RADIUS * 2.0, t.surface));
-                out.push(stroke(r, RADIUS * 2.0, t.border, 1.0));
-                let title = Rect::new(r.x + 16.0, r.y + 8.0, r.w - 32.0, 24.0);
-                out.push(Cmd::Text {
-                    rect: title,
-                    text: w.label.clone(),
-                    color: t.text,
-                    size: BODY,
-                    bold: true,
-                    centered: false,
-                });
+                let dialog = matches!(w.kind, Kind::Dialog);
+                p.fill(r, 14.0 * k, if dialog { t.raised } else { t.surface });
+                let edge = if dialog {
+                    t.raised.mix(t.accent2, 0.6)
+                } else {
+                    t.border
+                };
+                p.stroke(r, 14.0 * k, edge, 1.0);
+                let title = Rect::new(r.x + 16.0, r.y + 10.0, r.w - 32.0, 22.0);
+                p.bold(title, &w.label, t.text, BODY, Align::Left);
             }
             Kind::Toast => {
-                out.push(fill(r, RADIUS, t.text));
-                out.push(text(r.inset(12.0, 0.0), t.background, false));
+                p.fill(r, 12.0 * k, t.raised);
+                p.stroke(r, 12.0 * k, t.accent, 1.0);
+                p.text(r.inset(14.0, 0.0), &w.label, t.text, BODY, Align::Left);
             }
         }
-        if self.keyboard && self.focus == Some(w.id) {
-            out.push(stroke(r.inset(-3.0, -3.0), RADIUS + 3.0, t.focus, 2.0));
+        if self.keyboard && focused && !matches!(w.kind, Kind::Editor(_) | Kind::Field(_)) {
+            p.stroke(r.inset(-2.0, -2.0), t.radius + 2.0, t.focus, 2.0);
         }
     }
 }
 
-fn icon(out: &mut Vec<Cmd>, glyph: Icon, r: Rect, color: crate::theme::Color) {
-    for path in glyph.strokes() {
-        for pair in path.windows(2) {
-            let at = |p: (f32, f32)| (r.x + p.0 * r.w, r.y + p.1 * r.h);
-            out.push(Cmd::Line {
-                from: at(pair[0]),
-                to: at(pair[1]),
+struct Painter<'a> {
+    out: &'a mut Vec<Cmd>,
+    icons: IconStyle,
+    /// The colour that is drawn translucent in glass styles.
+    glass: Option<Color>,
+    backdrop: Color,
+}
+
+impl Painter<'_> {
+    fn fill(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.out.push(if self.glass == Some(color) {
+            Cmd::Glass {
+                rect,
+                radius,
                 color,
-                width: 1.6,
-            });
+                alpha: 0.55,
+            }
+        } else {
+            Cmd::Fill {
+                rect,
+                radius,
+                color,
+            }
+        });
+    }
+
+    fn stroke(&mut self, rect: Rect, radius: f32, color: Color, width: f32) {
+        self.out.push(Cmd::Stroke {
+            rect,
+            radius,
+            color,
+            width,
+        });
+    }
+
+    fn line(&mut self, from: (f32, f32), to: (f32, f32), color: Color, width: f32) {
+        self.out.push(Cmd::Line {
+            from,
+            to,
+            color,
+            width,
+        });
+    }
+
+    fn text(&mut self, rect: Rect, text: &str, color: Color, size: f32, align: Align) {
+        self.out.push(Cmd::Text {
+            rect,
+            text: text.into(),
+            color,
+            size,
+            bold: false,
+            align,
+        });
+    }
+
+    fn bold(&mut self, rect: Rect, text: &str, color: Color, size: f32, align: Align) {
+        self.out.push(Cmd::Text {
+            rect,
+            text: text.into(),
+            color,
+            size,
+            bold: true,
+            align,
+        });
+    }
+
+    fn strokes(&mut self, glyph: Icon, r: Rect, color: Color, width: f32, nodes: bool) {
+        for path in glyph.strokes() {
+            let at = |p: (f32, f32)| (r.x + p.0 * r.w, r.y + p.1 * r.h);
+            for pair in path.windows(2) {
+                self.line(at(pair[0]), at(pair[1]), color, width);
+            }
+            if nodes {
+                for p in path.first().into_iter() {
+                    let (x, y) = at(*p);
+                    self.fill(Rect::new(x - 1.4, y - 1.4, 2.8, 2.8), 0.0, color);
+                }
+            }
+        }
+    }
+
+    fn plain_icon(&mut self, glyph: Icon, r: Rect, color: Color) {
+        self.strokes(glyph, r, color, 1.3, false);
+    }
+
+    fn icon(&mut self, glyph: Icon, r: Rect, color: Color) {
+        let around = r.inset(-r.w * 0.22, -r.h * 0.22);
+        match self.icons {
+            IconStyle::Line => self.strokes(glyph, r, color, 1.4, false),
+            IconStyle::Duotone => {
+                self.out.push(Cmd::Glass {
+                    rect: around,
+                    radius: around.w / 2.0,
+                    color,
+                    alpha: 0.22,
+                });
+                self.strokes(glyph, r, color, 1.5, false);
+            }
+            IconStyle::Tile => {
+                self.out.push(Cmd::Fill {
+                    rect: around,
+                    radius: 2.0,
+                    color,
+                });
+                self.strokes(
+                    glyph,
+                    r.inset(r.w * 0.06, r.h * 0.06),
+                    self.backdrop,
+                    1.5,
+                    false,
+                );
+            }
+            IconStyle::Circuit => self.strokes(glyph, r, color, 1.0, true),
+            IconStyle::Soft => {
+                let soft = self.backdrop.mix(color, 0.22);
+                self.out.push(Cmd::Fill {
+                    rect: around,
+                    radius: around.w / 2.0,
+                    color: soft,
+                });
+                self.strokes(glyph, r.inset(r.w * 0.05, r.h * 0.05), color, 2.1, false);
+            }
         }
     }
 }

@@ -34,8 +34,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let options = Options {
         title: "Aethryon Calculator".into(),
-        width: 560,
-        height: 420,
+        width: 600,
+        height: 540,
         ..Options::default()
     };
     run(Box::new(Window(app::Calculator::default())), options)?;

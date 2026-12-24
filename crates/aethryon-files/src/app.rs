@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use aethryon_ui::theme::{CONTROL, SPACE};
-use aethryon_ui::{Action, Kind, List, Rect, TextBuffer, Ui};
+use aethryon_ui::theme::{CONTROL, SPACE, Tint};
+use aethryon_ui::{Action, Cell, Icon, Kind, List, Rect, RowData, TextBuffer, Ui};
 
 use crate::archive;
 use crate::details::{self, Preview};
 use crate::jobs::{self, CopyFile, Progress};
 use crate::ops::{self, Entry};
+use crate::places::Saved;
+use crate::treemap;
 
 const UP: u64 = 1;
 const OPEN: u64 = 2;
@@ -35,8 +37,14 @@ const PREVIEW: u64 = 25;
 const PROPERTIES: u64 = 26;
 const CLOSE: u64 = 27;
 const TAB_NEW: u64 = 30;
+const PIN: u64 = 32;
+const RECENT: u64 = 33;
+const MAP: u64 = 34;
+const PINNED: u64 = 80; // ..89
+const TILE: u64 = 4000;
 const TAB_CLOSE: u64 = 31;
 const TAB: u64 = 40; // ..45
+const PLACE: u64 = 60; // ..79
 const ROW: u64 = 1000;
 const LIMIT: usize = 200_000;
 const MAX_TABS: usize = 6;
@@ -113,6 +121,11 @@ pub struct Files {
     modifiers: (bool, bool),
     preview: Option<Preview>,
     properties: Vec<String>,
+    places: Vec<Place>,
+    pub saved: Saved,
+    map: bool,
+    #[cfg(test)]
+    dir_label: Option<String>,
     pub status: String,
 }
 
@@ -132,6 +145,11 @@ impl Files {
             modifiers: (false, false),
             preview: None,
             properties: Vec::new(),
+            places: Vec::new(),
+            saved: Saved::default(),
+            map: false,
+            #[cfg(test)]
+            dir_label: None,
             status,
         }
     }
@@ -157,6 +175,7 @@ impl Files {
 
     fn go(&mut self, dir: PathBuf) {
         self.scan = None;
+        self.map = false;
         let (tab, status) = Tab::open(dir);
         self.tabs[self.current] = tab;
         self.status = status;
@@ -225,6 +244,7 @@ impl Files {
             self.go(entry.path);
             return None;
         }
+        self.saved.opened(&entry.path);
         Some(entry.path)
     }
 
@@ -349,7 +369,35 @@ impl Files {
         true
     }
 
+    fn show_recent(&mut self) {
+        self.scan = None;
+        self.map = false;
+        let entries: Vec<Entry> = self
+            .saved
+            .recent
+            .iter()
+            .filter_map(|p| {
+                let meta = std::fs::metadata(p).ok()?;
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                Some(Entry {
+                    path: p.clone(),
+                    name,
+                    dir: false,
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                })
+            })
+            .collect();
+        self.status = format!("{} recent files", entries.len());
+        let tab = &mut self.tabs[self.current];
+        tab.entries = entries;
+        tab.results = true;
+        tab.list.reset();
+        tab.marked.clear();
+    }
+
     fn switch(&mut self, to: usize) {
+        self.map = false;
         self.scan = None;
         self.current = to;
         self.status = format!("{} items", self.tab().entries.len());
@@ -400,6 +448,23 @@ impl Files {
                 CONFIRM => self.recycle(),
                 CANCEL => self.confirm.clear(),
                 STOP => self.stop(),
+                PIN => {
+                    let dir = self.tab().dir.clone();
+                    let pinned = self.saved.toggle_pin(&dir);
+                    self.status = if pinned {
+                        "Pinned to the sidebar"
+                    } else {
+                        "Unpinned"
+                    }
+                    .into();
+                }
+                RECENT => self.show_recent(),
+                MAP => {
+                    self.map = !self.map;
+                    if self.map {
+                        self.scan("Measuring", |d| ops::sizes(d, LIMIT));
+                    }
+                }
                 ZIP if !self.busy() => self.zip(),
                 EXTRACT if !self.busy() => self.extract(),
                 PREVIEW => {
@@ -427,6 +492,22 @@ impl Files {
                 _ => {
                     if let Some(i) = List::index(TAB, id, self.tabs.len()) {
                         self.switch(i);
+                    } else if let Some(i) = List::index(PINNED, id, self.saved.pinned.len()) {
+                        self.go(self.saved.pinned[i].clone());
+                    } else if let Some(i) = List::index(TILE, id, self.tab().entries.len()) {
+                        if let Some(dir) = self
+                            .tab()
+                            .entries
+                            .get(i)
+                            .filter(|e| e.dir)
+                            .map(|e| e.path.clone())
+                        {
+                            self.go(dir);
+                            self.map = true;
+                            self.scan("Measuring", |d| ops::sizes(d, LIMIT));
+                        }
+                    } else if let Some(i) = List::index(PLACE, id, self.places.len()) {
+                        self.go(self.places[i].path.clone());
                     } else if let Some(i) = List::index(ROW, id, self.tab().entries.len()) {
                         return self.select(i);
                     }
@@ -437,132 +518,274 @@ impl Files {
         None
     }
 
+    pub fn set_places(&mut self, places: Vec<Place>) {
+        self.places = places;
+    }
+
     pub fn build(&self, ui: &mut Ui, width: f32, height: f32) {
+        let tab = self.tab();
         let button = Kind::Button {
             primary: false,
             danger: false,
         };
-        let full = width - 2.0 * SPACE;
-        let tab = self.tab();
-        let each = ((full - 112.0) / self.tabs.len() as f32).min(140.0);
+        let tool = |icon, text| Kind::Tool { icon, text };
+
+        // Tabs
+        let each = ((width - 120.0) / self.tabs.len() as f32).min(180.0);
         for (i, t) in self.tabs.iter().enumerate() {
-            let name = t.dir.file_name().map_or_else(
-                || t.dir.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            let r = Rect::new(SPACE + i as f32 * each, SPACE, each - 4.0, CONTROL);
-            ui.add(
-                TAB + i as u64,
-                Kind::Item {
-                    selected: i == self.current,
-                },
-                &name,
-                r,
-            );
+            let r = Rect::new(SPACE + i as f32 * each, 2.0, each - 4.0, CONTROL);
+            let kind = Kind::Nav {
+                selected: i == self.current,
+                icon: Icon::Folder,
+                tint: Tint::Amber,
+            };
+            ui.add(TAB + i as u64, kind, &folder_name(&t.dir), r);
         }
+        let after = SPACE + self.tabs.len() as f32 * each;
         ui.add(
             TAB_NEW,
-            button.clone(),
+            tool(Icon::Plus, false),
             "New tab",
-            Rect::new(width - 112.0, SPACE, 68.0, CONTROL),
+            Rect::new(after, 2.0, 32.0, CONTROL),
         )
         .enabled = self.tabs.len() < MAX_TABS;
         ui.add(
             TAB_CLOSE,
-            button.clone(),
-            "X",
-            Rect::new(width - 40.0, SPACE, 32.0, CONTROL),
+            tool(Icon::Close, false),
+            "Close tab",
+            Rect::new(after + 34.0, 2.0, 32.0, CONTROL),
         )
         .enabled = self.tabs.len() > 1;
 
-        let bar = [
-            (UP, "Up"),
-            (OPEN, "Open"),
-            (NEW, "New folder"),
-            (RENAME, "Rename"),
-            (ALL, "Select all"),
-            (DELETE, "Delete"),
-            (COPY, "Copy"),
-            (CUT, "Cut"),
-            (PASTE, "Paste"),
-            (SEARCH, "Search"),
-            (SIZES, "Sizes"),
-            (DUPES, "Duplicates"),
-            (ZIP, "Zip"),
-            (EXTRACT, "Extract"),
-            (PREVIEW, "Preview"),
-            (PROPERTIES, "Properties"),
-        ];
-        let w = ((width - SPACE) / 8.0 - SPACE).max(40.0);
-        for (i, (id, label)) in bar.into_iter().enumerate() {
-            let r = Rect::new(
-                SPACE + (i % 8) as f32 * (w + SPACE),
-                48.0 + (i / 8) as f32 * 40.0,
-                w,
-                CONTROL,
-            );
-            let changes = matches!(id, NEW | RENAME | DELETE | PASTE | ZIP | EXTRACT);
-            ui.add(id, button.clone(), label, r).enabled = !(changes && self.busy());
-        }
+        // Location and search
+        ui.add(
+            UP,
+            tool(Icon::Up, false),
+            "Up",
+            Rect::new(SPACE, 40.0, 32.0, CONTROL),
+        );
+        let search = (width * 0.3).clamp(160.0, 300.0);
+        let path = Rect::new(48.0, 40.0, width - 48.0 - search - 56.0, CONTROL);
+        ui.add(109, Kind::Card, "", path);
         ui.add(
             100,
             Kind::Label,
             &tab.dir.display().to_string(),
-            Rect::new(SPACE, 128.0, full, 20.0),
+            path.inset(12.0, 0.0),
         );
-        let field = Rect::new(SPACE, 152.0, full, CONTROL);
+        let field = Rect::new(width - search - 48.0, 40.0, search, CONTROL);
         ui.add(
             FIELD,
             Kind::Field(self.field.clone()),
-            "Name or search text",
+            "Name or search",
             field,
         );
+        ui.add(
+            SEARCH,
+            tool(Icon::Search, false),
+            "Search",
+            Rect::new(width - 40.0, 40.0, 32.0, CONTROL),
+        );
 
-        let listing = if self.preview.is_some() {
-            full * 0.55
+        // Commands: frequent ones with names on the left, views as icons on the right.
+        let named = [
+            (NEW, Icon::Plus, "New folder"),
+            (CUT, Icon::Cut, "Cut"),
+            (COPY, Icon::Copy, "Copy"),
+            (PASTE, Icon::Paste, "Paste"),
+            (RENAME, Icon::Rename, "Rename"),
+            (DELETE, Icon::Trash, "Delete"),
+            (ZIP, Icon::Archive, "Zip"),
+            (EXTRACT, Icon::Extract, "Extract"),
+        ];
+        let views = [
+            (OPEN, Icon::Open, "Open"),
+            (ALL, Icon::Select, "Select all"),
+            (SIZES, Icon::Sizes, "Sizes"),
+            (DUPES, Icon::Duplicate, "Duplicates"),
+            (PREVIEW, Icon::Eye, "Preview"),
+            (PROPERTIES, Icon::Info, "Properties"),
+        ];
+        let wide = |label: &str| 40.0 + label.len() as f32 * 6.6;
+        let room = width - 2.0 * SPACE - views.len() as f32 * 34.0;
+        let text = named.iter().map(|c| wide(c.2) + 2.0).sum::<f32>() <= room;
+        let mut x = SPACE;
+        for (id, icon, label) in named {
+            let w = if text { wide(label) } else { 34.0 };
+            let changes = matches!(id, NEW | RENAME | DELETE | PASTE | ZIP | EXTRACT);
+            ui.add(id, tool(icon, text), label, Rect::new(x, 78.0, w, CONTROL))
+                .enabled = !(changes && self.busy());
+            x += w + 2.0;
+        }
+        let start = width - SPACE - views.len() as f32 * 34.0;
+        for (i, (id, icon, label)) in views.into_iter().enumerate() {
+            let r = Rect::new(start + i as f32 * 34.0, 78.0, 32.0, CONTROL);
+            ui.add(id, tool(icon, false), label, r);
+        }
+
+        // Sidebar
+        let side = if width >= 620.0 { 168.0 } else { 0.0 };
+        if side > 0.0 {
+            for (i, place) in self.places.iter().enumerate() {
+                let y = 120.0 + i as f32 * 34.0;
+                if y + CONTROL > height - 32.0 {
+                    break;
+                }
+                let kind = Kind::Nav {
+                    selected: place.path == tab.dir,
+                    icon: place.icon,
+                    tint: place.tint,
+                };
+                ui.add(
+                    PLACE + i as u64,
+                    kind,
+                    &place.name,
+                    Rect::new(SPACE, y, side - 8.0, CONTROL),
+                );
+            }
+        }
+
+        if side > 0.0 {
+            let mut y = 120.0 + self.places.len() as f32 * 34.0 + 8.0;
+            let mut entry = |ui: &mut Ui, id, kind, name: &str| {
+                if y + CONTROL <= height - 32.0 {
+                    ui.add(id, kind, name, Rect::new(SPACE, y, side - 8.0, CONTROL));
+                    y += 34.0;
+                }
+            };
+            let nav = |selected, icon, tint| Kind::Nav {
+                selected,
+                icon,
+                tint,
+            };
+            entry(ui, RECENT, nav(false, Icon::List, Tint::Violet), "Recent");
+            entry(ui, MAP, nav(self.map, Icon::Grid, Tint::Sky), "Disk map");
+            let pinned = self.saved.pinned.contains(&tab.dir);
+            entry(
+                ui,
+                PIN,
+                nav(pinned, Icon::Plus, Tint::Mint),
+                if pinned { "Unpin folder" } else { "Pin folder" },
+            );
+            for (i, dir) in self.saved.pinned.iter().take(10).enumerate() {
+                entry(
+                    ui,
+                    PINNED + i as u64,
+                    nav(*dir == tab.dir, Icon::Folder, Tint::Amber),
+                    &folder_name(dir),
+                );
+            }
+        }
+
+        // Table
+        let left = SPACE + side;
+        let pane = if self.preview.is_some() {
+            (width * 0.3).clamp(200.0, 340.0)
         } else {
-            full
+            0.0
         };
-        let area = Rect::new(SPACE, 192.0, listing, height - 256.0);
+        let listing = width - left - SPACE - if pane > 0.0 { pane + SPACE } else { 0.0 };
+        let columns: &[(&str, f32)] = if listing >= 520.0 {
+            &[("Modified", 140.0), ("Type", 90.0), ("Size", 84.0)]
+        } else {
+            &[("Size", 84.0)]
+        };
+        let header = columns
+            .iter()
+            .map(|&(t, w)| Cell {
+                text: t.into(),
+                width: w,
+                heat: None,
+            })
+            .collect();
+        ui.add(
+            110,
+            Kind::Header(header),
+            "Name",
+            Rect::new(left, 118.0, listing, 26.0),
+        );
+        let area = Rect::new(left, 148.0, listing, height - 212.0);
         let offset = tab.list.offset;
-        let shown = List {
+        let first = ui.widgets.len();
+        List {
             offset,
             selected: None,
-        };
-        let first = ui.widgets.len();
-        shown.build(ui, ROW, area, tab.entries.len(), |i| {
+        }
+        .build(ui, ROW, area, tab.entries.len(), |i| {
             let e = &tab.entries[i];
-            let name = if tab.results {
+            if tab.results {
                 e.path.display().to_string()
             } else {
                 e.name.clone()
-            };
-            if e.dir && e.size == 0 {
-                format!("[folder]  {name}")
-            } else {
-                format!("{name}    {}", ops::human(e.size))
             }
         });
         for widget in &mut ui.widgets[first..] {
             let i = (widget.id - ROW) as usize;
-            widget.kind = Kind::Item {
+            let e = &tab.entries[i];
+            let (icon, tint, kind) = describe(e);
+            let cells = columns
+                .iter()
+                .map(|&(name, width)| {
+                    let text = match name {
+                        "Modified" => e
+                            .modified
+                            .map(|t| details::utc(t).replace(" UTC", ""))
+                            .unwrap_or_default(),
+                        "Type" => kind.into(),
+                        _ if e.dir && e.size == 0 => String::new(),
+                        _ => ops::human(e.size),
+                    };
+                    Cell {
+                        text,
+                        width,
+                        heat: None,
+                    }
+                })
+                .collect();
+            let row = RowData {
                 selected: tab.marked.contains(&i),
+                icon: Some((icon, tint)),
+                cells,
             };
+            widget.kind = Kind::Row(Box::new(row));
         }
+        if tab.entries.is_empty() {
+            ui.add(
+                111,
+                Kind::Label,
+                "Nothing here",
+                Rect::new(left + 12.0, 152.0, listing, 24.0),
+            );
+        }
+
+        if self.map {
+            // The map replaces the table.
+            ui.widgets
+                .retain(|w| !matches!(w.kind, Kind::Row(_) | Kind::Header(_)));
+            let area = Rect::new(left, 118.0, listing, height - 182.0);
+            let shown: Vec<_> = tab
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|e| e.1.size > 0)
+                .take(60)
+                .collect();
+            let weights: Vec<u64> = shown.iter().map(|e| e.1.size).collect();
+            for ((i, e), r) in shown.iter().zip(treemap::layout(&weights, area)) {
+                let label = format!("{}  {}", e.name, ops::human(e.size));
+                ui.add(
+                    TILE + *i as u64,
+                    Kind::Item { selected: e.dir },
+                    &label,
+                    r.inset(1.0, 1.0),
+                );
+            }
+        }
+
         if let Some(preview) = &self.preview {
-            let pane = Rect::new(
-                area.x + listing + SPACE,
-                area.y,
-                full - listing - SPACE,
-                area.h,
-            );
-            ui.add(105, Kind::Card, "Preview", pane);
-            let inner = Rect::new(
-                pane.x + SPACE,
-                pane.y + 36.0,
-                pane.w - 2.0 * SPACE,
-                pane.h - 44.0,
-            );
+            let r = Rect::new(width - pane - SPACE, 118.0, pane, height - 182.0);
+            ui.add(105, Kind::Card, "Preview", r);
+            let inner = Rect::new(r.x + 14.0, r.y + 40.0, r.w - 28.0, r.h - 52.0);
             match preview {
                 Preview::Image(path) => {
                     ui.add(106, Kind::Image(path.clone()), "Image preview", inner);
@@ -570,8 +793,8 @@ impl Files {
                 Preview::Lines(lines) => {
                     let rows = (inner.h / 20.0).max(0.0) as usize;
                     for (i, line) in lines.iter().take(rows).enumerate() {
-                        let r = Rect::new(inner.x, inner.y + i as f32 * 20.0, inner.w, 20.0);
-                        ui.add(2000 + i as u64, Kind::Label, line, r);
+                        let at = Rect::new(inner.x, inner.y + i as f32 * 20.0, inner.w, 20.0);
+                        ui.add(2000 + i as u64, Kind::Label, line, at);
                     }
                 }
                 Preview::None(why) => {
@@ -584,22 +807,23 @@ impl Files {
                 }
             }
         }
+
         if let Some(job) = &self.job {
-            let bar = Rect::new(SPACE, height - 60.0, full - 120.0, 24.0);
+            let bar = Rect::new(left, height - 58.0, listing - 120.0, 24.0);
             ui.add(
                 104,
                 Kind::Progress(job.progress.fraction()),
                 "Progress",
                 bar,
             );
-            let stop = Rect::new(width - 112.0, height - 64.0, 104.0, CONTROL);
+            let stop = Rect::new(left + listing - 104.0, height - 62.0, 104.0, CONTROL);
             ui.add(STOP, button.clone(), "Cancel", stop);
         }
         ui.add(
             101,
             Kind::Label,
             &self.status,
-            Rect::new(SPACE, height - 32.0, full, 24.0),
+            Rect::new(left + 10.0, height - 28.0, listing, 24.0),
         );
 
         if !self.properties.is_empty() {
@@ -643,6 +867,47 @@ impl Files {
             )
             .layer = 1;
         }
+    }
+}
+
+/// A sidebar shortcut.
+pub struct Place {
+    pub name: String,
+    pub path: PathBuf,
+    pub icon: Icon,
+    pub tint: Tint,
+}
+
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Icon, colour and type name of an entry.
+fn describe(e: &Entry) -> (Icon, Tint, &'static str) {
+    if e.dir {
+        return (Icon::Folder, Tint::Amber, "Folder");
+    }
+    let ext = e
+        .path
+        .extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" => {
+            (Icon::Image, Tint::Violet, "Image")
+        }
+        "zip" | "7z" | "rar" | "gz" | "tar" => (Icon::Archive, Tint::Rose, "Archive"),
+        "rs" | "c" | "cpp" | "h" | "py" | "js" | "ts" | "html" | "css" | "json" | "toml" => {
+            (Icon::Code, Tint::Mint, "Code")
+        }
+        "txt" | "md" | "log" | "ini" => (Icon::Note, Tint::Sky, "Text"),
+        "mp3" | "wav" | "flac" | "m4a" => (Icon::Music, Tint::Rose, "Audio"),
+        "mp4" | "mkv" | "avi" | "mov" => (Icon::Video, Tint::Violet, "Video"),
+        "exe" | "msi" | "dll" => (Icon::Grid, Tint::Sky, "Program"),
+        _ => (Icon::File, Tint::Muted, "File"),
     }
 }
 
@@ -742,6 +1007,25 @@ mod tests {
     }
 
     #[test]
+    fn recent_pin_and_disk_map() {
+        let (d, mut f) = sample("map");
+        click(&mut f, ROW + 1, false, false);
+        click(&mut f, OPEN, false, false);
+        click(&mut f, RECENT, false, false);
+        assert_eq!(f.tab().entries.len(), 1);
+        click(&mut f, PIN, false, false);
+        assert!(f.saved.pinned.contains(&d));
+        click(&mut f, MAP, false, false);
+        while f.scan.is_some() {
+            f.poll();
+            std::thread::yield_now();
+        }
+        let mut ui = Ui::default();
+        f.build(&mut ui, 1000.0, 700.0);
+        assert!(ui.widgets.iter().any(|w| w.id >= TILE && w.id < TILE + 10));
+    }
+
+    #[test]
     fn tabs_keep_their_own_folder() {
         let (d, mut f) = sample("tabs");
         click(&mut f, TAB_NEW, false, false);
@@ -753,5 +1037,85 @@ mod tests {
         click(&mut f, TAB + 1, false, false);
         click(&mut f, TAB_CLOSE, false, false);
         assert_eq!((f.tabs.len(), f.current), (1, 0));
+    }
+}
+
+/// Writes the screen as a draw list; used for design previews, not run by default.
+#[cfg(test)]
+mod design_preview {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs PREVIEW_DIR"]
+    fn dump() {
+        let Ok(out) = std::env::var("PREVIEW_DIR") else {
+            return;
+        };
+        let dir = std::env::temp_dir().join("aethryon-preview/Projects");
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["Aethryon", "Designs", "Invoices", "Screenshots"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for (name, size) in [
+            ("notes.md", 4200),
+            ("logo.png", 182_000),
+            ("backup.zip", 9_400_000),
+            ("main.rs", 12_800),
+            ("demo.mp4", 48_000_000),
+            ("song.mp3", 5_100_000),
+            ("readme.txt", 900),
+        ] {
+            std::fs::File::create(dir.join(name))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        std::fs::write(
+            dir.join("readme.txt"),
+            "Aethryon\n\nA lightweight desktop\nfor older computers.",
+        )
+        .unwrap();
+        let ops = Ops {
+            copy: jobs::test_copy,
+            recycle: |_| Ok(()),
+        };
+        let mut f = Files::new(dir.clone(), ops);
+        let place = |name: &str, icon, tint| Place {
+            name: name.into(),
+            path: dir.join(name),
+            icon,
+            tint,
+        };
+        f.set_places(vec![
+            place("Home", Icon::Home, Tint::Mint),
+            place("Desktop", Icon::Desktop, Tint::Sky),
+            place("Downloads", Icon::Download, Tint::Violet),
+            place("Documents", Icon::Note, Tint::Amber),
+            place("Pictures", Icon::Image, Tint::Rose),
+            place("Drive C:", Icon::Drive, Tint::Muted),
+        ]);
+        f.handle(Action::Activated(PREVIEW));
+        let i = f
+            .tab()
+            .entries
+            .iter()
+            .position(|e| e.name == "readme.txt")
+            .unwrap();
+        f.handle(Action::Activated(ROW + i as u64));
+        f.dir_label = Some(r"C:\Users\you\Projects".into());
+        let mut ui = Ui::default();
+        f.build(&mut ui, 1040.0, 600.0);
+        ui.frame("Aethryon Files", 1040.0);
+        let cmds = ui.paint(
+            &aethryon_ui::theme::Style::parse(&std::env::var("STYLE").unwrap_or_default())
+                .theme(std::env::var("LIGHT").is_err()),
+            1040.0,
+            640.0,
+        );
+        std::fs::write(
+            format!("{out}/files.json"),
+            aethryon_ui::preview::json(&cmds),
+        )
+        .unwrap();
     }
 }

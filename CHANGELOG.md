@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Five selectable styles, own title bar, floating dock.
+- Terminal, clipboard history, screenshot, photo viewer, emoji picker, Settings.
+- Services control, events, registry, devices, disks; disk map, recent, pins, workspaces, quick panel.
 - Files: tabs, multi-select, move, progress and cancel, zip, preview, properties.
 - System: CPU, memory, disk, network and GPU graphs.
 - New calculator and Notepad.

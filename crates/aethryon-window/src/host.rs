@@ -1,18 +1,32 @@
 use std::cell::RefCell;
+use std::mem::size_of_val;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use accesskit::{ActionData, ActionRequest, TreeUpdate};
 use accesskit_windows::SubclassingAdapter;
+use aethryon_core::config::Config;
 use aethryon_platform::{Appearance, system_color};
-use aethryon_ui::theme::{self, BODY, Color, SPACE, Theme};
-use aethryon_ui::{Action, Key, Kind, LINE, Rect, TextBuffer, Ui};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use aethryon_ui::theme::{BODY, Color, SPACE, Style, Theme};
+use aethryon_ui::{
+    Action, CAPTION_CLOSE, CAPTION_MAX, CAPTION_MIN, Key, Kind, LINE, Rect, TITLEBAR, TextBuffer,
+    Ui,
+};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::Graphics::Dwm::{
+    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmExtendFrameIntoClientArea,
+    DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
@@ -101,6 +115,9 @@ struct State {
     app: Box<dyn App>,
     ui: Ui,
     title: String,
+    bar: bool,
+    style: (Style, Option<bool>),
+    translucent: bool,
     renderer: Renderer,
     target: Option<ID2D1HwndRenderTarget>,
     adapter: Option<SubclassingAdapter>,
@@ -110,7 +127,22 @@ struct State {
     first_frame: Option<Box<dyn FnOnce() -> Response>>,
 }
 
-fn system_theme() -> Theme {
+/// The style and light/dark choice from the settings file.
+fn chosen() -> (Style, Option<bool>) {
+    let config = aethryon_platform::data_dir()
+        .ok()
+        .and_then(|d| Config::load(&d.join("aethryon.conf")).ok())
+        .map(|c| c.0)
+        .unwrap_or_default();
+    let dark = match config.get("mode") {
+        Some("dark") => Some(true),
+        Some("light") => Some(false),
+        _ => None,
+    };
+    (Style::parse(config.get("style").unwrap_or("")), dark)
+}
+
+fn system_theme(choice: (Style, Option<bool>)) -> Theme {
     let look = Appearance::query();
     if look.high_contrast {
         let c = |i: SYS_COLOR_INDEX| {
@@ -124,10 +156,35 @@ fn system_theme() -> Theme {
             c(COLOR_HIGHLIGHT),
             c(COLOR_HIGHLIGHTTEXT),
         )
-    } else if look.dark {
-        theme::DARK
     } else {
-        theme::LIGHT
+        choice.0.theme(choice.1.unwrap_or(look.dark))
+    }
+}
+
+/// Asks Windows for the acrylic backdrop; false where it is not offered (before Windows 11 22H2).
+fn backdrop(hwnd: HWND, on: bool) -> bool {
+    let kind = if on {
+        DWMSBT_TRANSIENTWINDOW
+    } else {
+        DWMSBT_NONE
+    };
+    let margin = if on { -1 } else { 0 };
+    let margins = MARGINS {
+        cxLeftWidth: margin,
+        cxRightWidth: margin,
+        cyTopHeight: margin,
+        cyBottomHeight: margin,
+    };
+    // SAFETY: live window; the attribute is passed with its true size.
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const kind).cast(),
+            size_of_val(&kind) as u32,
+        )
+        .is_ok()
     }
 }
 
@@ -154,8 +211,13 @@ impl State {
             keyboard: self.ui.keyboard,
             ..Ui::default()
         };
-        self.app
-            .build(&mut ui, r.right as f32 / s, r.bottom as f32 / s);
+        let (width, height) = (r.right as f32 / s, r.bottom as f32 / s);
+        if self.bar {
+            self.app.build(&mut ui, width, height);
+        } else {
+            self.app.build(&mut ui, width, height - TITLEBAR);
+            ui.frame(&self.title, width);
+        }
         ui.settle_focus();
         self.ui = ui;
         *self.snapshot.borrow_mut() = Some(tree(&self.ui, &self.title, s));
@@ -169,10 +231,28 @@ impl State {
             width: r.right.max(1) as u32,
             height: r.bottom.max(1) as u32,
         };
+        let mut theme = self.app.theme().unwrap_or_else(|| system_theme(self.style));
+        let wanted = theme.glass && !self.bar;
+        if wanted != self.translucent {
+            self.translucent = wanted && backdrop(hwnd, true);
+            if !wanted {
+                backdrop(hwnd, false);
+            }
+            self.target = None;
+        }
+        theme.glass = self.translucent;
         if self.target.is_none() {
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 dpiX: 96.0 * s,
                 dpiY: 96.0 * s,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: if self.translucent {
+                        D2D1_ALPHA_MODE_PREMULTIPLIED
+                    } else {
+                        D2D1_ALPHA_MODE_IGNORE
+                    },
+                },
                 ..Default::default()
             };
             let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
@@ -190,7 +270,14 @@ impl State {
         let Some(target) = &self.target else {
             return Ok(());
         };
-        let theme = self.app.theme().unwrap_or_else(system_theme);
+        // SAFETY: live target. ClearType needs opaque pixels.
+        unsafe {
+            target.SetTextAntialiasMode(if self.translucent {
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            } else {
+                D2D1_TEXT_ANTIALIAS_MODE_DEFAULT
+            });
+        }
         let cmds = self
             .ui
             .paint(&theme, r.right as f32 / s, r.bottom as f32 / s);
@@ -205,6 +292,24 @@ impl State {
     }
 
     fn apply(&mut self, hwnd: HWND, action: Option<Action>) {
+        if let Some(Action::Activated(id)) = action {
+            let message = match id {
+                CAPTION_CLOSE => Some((WM_CLOSE, 0)),
+                CAPTION_MIN => Some((WM_SYSCOMMAND, SC_MINIMIZE)),
+                // SAFETY: query on our own window.
+                CAPTION_MAX if unsafe { IsZoomed(hwnd) }.as_bool() => {
+                    Some((WM_SYSCOMMAND, SC_RESTORE))
+                }
+                CAPTION_MAX => Some((WM_SYSCOMMAND, SC_MAXIMIZE)),
+                _ => None,
+            };
+            if let Some((message, wp)) = message {
+                // SAFETY: posted, so it runs outside this borrow.
+                let _ =
+                    unsafe { PostMessageW(Some(hwnd), message, WPARAM(wp as usize), LPARAM(0)) };
+                return;
+            }
+        }
         self.app.modifiers(key_down(VK_CONTROL), key_down(VK_SHIFT));
         if let Some(a) = action
             && self.app.handle(a) == Response::Quit
@@ -293,7 +398,10 @@ impl State {
         let letter = u8::try_from(vk.0).ok().filter(|c| c.is_ascii_uppercase());
         if ctrl
             && let Some(c) = letter
-            && (field.is_none() || !matches!(c, b'A' | b'C' | b'X' | b'V'))
+            && (field.is_none()
+                || !matches!(c, b'A' | b'C' | b'X' | b'V')
+                // Copy with nothing selected is the program's to use (Ctrl+C in a terminal).
+                || (matches!(c, b'C' | b'X') && field.as_deref() == Some("")))
         {
             self.command(hwnd, Command::Shortcut(c));
             return;
@@ -457,13 +565,23 @@ fn message(state: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> b
             state.apply(hwnd, action);
         }
         WM_RBUTTONUP => {
-            state.app.context(x, y);
+            state
+                .app
+                .context(x, if state.bar { y } else { y - TITLEBAR });
             state.rebuild(hwnd);
         }
         WM_MOUSEWHEEL => {
             let delta = (wp.0 >> 16) as u16 as i16;
             state.app.scroll(-i32::from(delta) / 40);
             state.rebuild(hwnd);
+        }
+        // Timer 2 picks up a style chosen in Settings.
+        WM_TIMER if wp.0 == 2 => {
+            let now = chosen();
+            if now != state.style {
+                state.style = now;
+                state.rebuild(hwnd);
+            }
         }
         WM_TIMER => {
             if state.app.tick() {
@@ -477,6 +595,43 @@ fn message(state: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> b
         _ => return false,
     }
     true
+}
+
+/// Resize edges and the draggable part of the title bar.
+fn hit_test(hwnd: HWND, lp: LPARAM) -> u32 {
+    let mut at = POINT {
+        x: i32::from(lp.0 as u16 as i16),
+        y: i32::from((lp.0 >> 16) as u16 as i16),
+    };
+    // SAFETY: converts a point for our own window.
+    let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+    let (r, s) = (client(hwnd), scale(hwnd));
+    // SAFETY: query on our own window.
+    if !unsafe { IsZoomed(hwnd) }.as_bool() {
+        let edge = (6.0 * s) as i32;
+        let (left, right) = (at.x < edge, at.x >= r.right - edge);
+        let (top, bottom) = (at.y < edge, at.y >= r.bottom - edge);
+        let code = match (left, right, top, bottom) {
+            (true, _, true, _) => HTTOPLEFT,
+            (_, true, true, _) => HTTOPRIGHT,
+            (true, _, _, true) => HTBOTTOMLEFT,
+            (_, true, _, true) => HTBOTTOMRIGHT,
+            (true, ..) => HTLEFT,
+            (_, true, ..) => HTRIGHT,
+            (_, _, true, _) => HTTOP,
+            (_, _, _, true) => HTBOTTOM,
+            _ => 0,
+        };
+        if code != 0 {
+            return code;
+        }
+    }
+    let (x, y) = (at.x as f32 / s, at.y as f32 / s);
+    if y < TITLEBAR && x < r.right as f32 / s - 138.0 {
+        HTCAPTION
+    } else {
+        HTCLIENT
+    }
 }
 
 extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -507,6 +662,30 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             .ok()
             .and_then(|mut s| s.adapter.take());
         drop(adapter);
+    }
+    // Ordinary windows draw their own title bar.
+    let framed = cell.is_some_and(|c| c.try_borrow().is_ok_and(|s| !s.bar));
+    if framed && msg == WM_NCCALCSIZE && wp.0 != 0 {
+        // SAFETY: for this message `lp` points to NCCALCSIZE_PARAMS.
+        let params = unsafe { &mut *(lp.0 as *mut NCCALCSIZE_PARAMS) };
+        // SAFETY: queries on our own window.
+        unsafe {
+            if IsZoomed(hwnd).as_bool() {
+                // A maximized window extends past the screen by its frame.
+                let dpi = GetDpiForWindow(hwnd);
+                let edge = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                let r = &mut params.rgrc[0];
+                r.left += edge;
+                r.top += edge;
+                r.right -= edge;
+                r.bottom -= edge;
+            }
+        }
+        return LRESULT(0);
+    }
+    if framed && msg == WM_NCHITTEST {
+        return LRESULT(hit_test(hwnd, lp) as isize);
     }
     let mut handled = false;
     let mut events = None;
@@ -586,6 +765,9 @@ pub fn run(app: Box<dyn App>, options: Options) -> Result<()> {
         app,
         ui: Ui::default(),
         title: options.title,
+        bar: options.bar,
+        style: chosen(),
+        translucent: false,
         renderer: Renderer::new()?,
         target: None,
         adapter: Some(adapter),
@@ -614,6 +796,7 @@ pub fn run(app: Box<dyn App>, options: Options) -> Result<()> {
             s.app.attached(hwnd.0 as isize);
             s.rebuild(hwnd);
         }
+        SetTimer(Some(hwnd), 2, 1000, None);
         if options.tick_ms > 0 {
             SetTimer(Some(hwnd), 1, options.tick_ms, None);
         }

@@ -6,6 +6,8 @@ mod app;
 #[cfg(windows)]
 mod backend;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod events;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod perf;
 
 #[cfg(windows)]

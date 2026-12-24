@@ -2,21 +2,22 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use aethryon_ui::theme::Color;
-use aethryon_ui::{Cmd, Rect};
+use aethryon_ui::{Align, Cmd, Rect};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows::core::{HSTRING, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 pub(crate) struct Renderer {
     pub d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
+    family: PCWSTR,
     /// Last decoded image; belongs to one render target.
     image: RefCell<Option<(PathBuf, ID2D1Bitmap)>>,
 }
@@ -48,9 +49,23 @@ impl Renderer {
     pub fn new() -> Result<Self> {
         // SAFETY: factory creation takes no borrowed pointers.
         unsafe {
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            // Windows 11 has the variable Segoe; older systems use the classic one.
+            let mut fonts = None;
+            dwrite.GetSystemFontCollection(&mut fonts, false)?;
+            let (mut index, mut found) = (0, Default::default());
+            if let Some(fonts) = fonts {
+                fonts.FindFamilyName(w!("Segoe UI Variable Text"), &mut index, &mut found)?;
+            }
+            let family = if found.as_bool() {
+                w!("Segoe UI Variable Text")
+            } else {
+                w!("Segoe UI")
+            };
             Ok(Self {
                 d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
-                dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                dwrite,
+                family,
                 image: RefCell::new(None),
             })
         }
@@ -100,9 +115,9 @@ impl Renderer {
         r: Rect,
         size: f32,
         bold: bool,
-        centered: bool,
+        align: Align,
     ) -> Result<IDWriteTextLayout> {
-        self.styled(text, r, size, bold, centered, false)
+        self.styled(text, r, size, bold, align, false)
     }
 
     fn styled(
@@ -111,7 +126,7 @@ impl Renderer {
         r: Rect,
         size: f32,
         bold: bool,
-        centered: bool,
+        align: Align,
         mono: bool,
     ) -> Result<IDWriteTextLayout> {
         let weight = if bold {
@@ -123,7 +138,7 @@ impl Renderer {
         // SAFETY: all strings and slices outlive the calls.
         unsafe {
             let format = self.dwrite.CreateTextFormat(
-                if mono { w!("Consolas") } else { w!("Segoe UI") },
+                if mono { w!("Consolas") } else { self.family },
                 None,
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -133,8 +148,10 @@ impl Renderer {
             )?;
             format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            if centered {
-                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            match align {
+                Align::Left => {}
+                Align::Center => format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                Align::Right => format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             }
             self.dwrite
                 .CreateTextLayout(&wide, &format, r.w.max(0.0), r.h.max(0.0))
@@ -143,7 +160,7 @@ impl Renderer {
 
     /// Byte offset in `text` nearest to `x`, measured from the field's left edge.
     pub fn hit_text(&self, text: &str, r: Rect, size: f32, x: f32, mono: bool) -> Result<usize> {
-        let layout = self.styled(text, r, size, false, false, mono)?;
+        let layout = self.styled(text, r, size, false, Align::Left, mono)?;
         let mut trailing = Default::default();
         let mut inside = Default::default();
         let mut m = DWRITE_HIT_TEST_METRICS::default();
@@ -172,6 +189,12 @@ impl Renderer {
         // SAFETY: BeginDraw/EndDraw bracket all drawing on this thread's target.
         unsafe {
             target.BeginDraw();
+            target.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
             let drawn = cmds.iter().try_for_each(|c| self.command(target, c));
             target.EndDraw(None, None)?;
             drawn
@@ -188,6 +211,50 @@ impl Renderer {
                 radiusY: radius,
             };
             match cmd {
+                Cmd::Glass {
+                    rect: r,
+                    radius,
+                    color,
+                    alpha,
+                } => {
+                    let soft = brush(*color)?;
+                    soft.SetOpacity(*alpha);
+                    target.FillRoundedRectangle(&rounded(*r, *radius), &soft);
+                }
+                Cmd::Gradient {
+                    rect: r,
+                    radius,
+                    from,
+                    to,
+                } => {
+                    if r.w > 0.0 {
+                        let stops = [
+                            D2D1_GRADIENT_STOP {
+                                position: 0.0,
+                                color: color(*from),
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: 1.0,
+                                color: color(*to),
+                            },
+                        ];
+                        let collection = target.CreateGradientStopCollection(
+                            &stops,
+                            D2D1_GAMMA_2_2,
+                            D2D1_EXTEND_MODE_CLAMP,
+                        )?;
+                        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: Vector2 { X: r.x, Y: r.y },
+                            endPoint: Vector2 {
+                                X: r.x + r.w,
+                                Y: r.y,
+                            },
+                        };
+                        let gradient =
+                            target.CreateLinearGradientBrush(&line, None, &collection)?;
+                        target.FillRoundedRectangle(&rounded(*r, *radius), &gradient);
+                    }
+                }
                 Cmd::Fill {
                     rect: r,
                     radius,
@@ -229,15 +296,15 @@ impl Renderer {
                     color,
                     size,
                     bold,
-                    centered,
+                    align,
                 } => {
-                    let layout = self.layout(text, *r, *size, *bold, *centered)?;
+                    let layout = self.layout(text, *r, *size, *bold, *align)?;
                     let origin = Vector2 { X: r.x, Y: r.y };
                     target.DrawTextLayout(
                         origin,
                         &layout,
                         &brush(*color)?,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                     );
                 }
                 Cmd::Image { rect: r, path } => {
@@ -261,7 +328,7 @@ impl Renderer {
                     mono,
                 } => {
                     let size = aethryon_ui::theme::BODY;
-                    let layout = self.styled(text, *r, size, false, false, *mono)?;
+                    let layout = self.styled(text, *r, size, false, Align::Left, *mono)?;
                     let origin = Vector2 { X: r.x, Y: r.y };
                     let ink = brush(*color)?;
                     target.PushAxisAlignedClip(&rect(*r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);

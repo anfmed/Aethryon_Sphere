@@ -92,6 +92,24 @@ Test-App 'aethryon-notepad' @() {
     Find $app 'notepad' 'Document' | Out-Null
     Press (Find $app 'notepad' 'Find next')
 }
+Test-App 'aethryon-settings' @() {
+    param($app)
+    Press (Find $app 'settings' 'Windows')
+    Find $app 'settings' 'Display' | Out-Null
+}
+Test-App 'aethryon-clipboard' @() {
+    param($app)
+    Press (Find $app 'clipboard' 'Clear')
+    Find $app 'clipboard' 'History cleared' | Out-Null
+}
+Test-App 'aethryon-emoji' @() { param($app) Find $app 'emoji' 'Search emoji and symbols' | Out-Null }
+Test-App 'aethryon-photos' @() { param($app) Find $app 'photos' 'Open' | Out-Null }
+Test-App 'aethryon-screenshot' @() { param($app) Find $app 'screenshot' 'Capture screen' | Out-Null }
+Test-App 'aethryon-terminal' @() { param($app) Find $app 'terminal' 'Terminal' | Out-Null }
+Test-App 'aethryon-shell' @('--panel') {
+    param($app)
+    Find $app 'panel' 'Mute' | Out-Null
+}
 Test-App 'aethryon-shell' @('--launcher') {
     param($app)
     Find $app 'launcher' 'Search applications' | Out-Null

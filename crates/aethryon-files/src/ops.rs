@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -10,6 +11,7 @@ pub struct Entry {
     pub name: String,
     pub dir: bool,
     pub size: u64,
+    pub modified: Option<SystemTime>,
 }
 
 /// Folders first, then by name. Links are listed but not treated as folders to walk.
@@ -23,6 +25,7 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
                 name: e.file_name().to_string_lossy().into_owned(),
                 dir: meta.is_dir(),
                 size: if meta.is_dir() { 0 } else { meta.len() },
+                modified: meta.modified().ok(),
             })
         })
         .collect();

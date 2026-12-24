@@ -292,3 +292,27 @@ mod tests {
         assert!(g.handle(Action::Activated(72)));
     }
 }
+
+#[cfg(test)]
+mod design_preview {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs PREVIEW_DIR"]
+    fn dump() {
+        let Ok(out) = std::env::var("PREVIEW_DIR") else {
+            return;
+        };
+        let mut ui = Ui::default();
+
+        let g = Gallery::new();
+        g.build(&mut ui, 760.0, 480.0);
+        ui.frame("Aethryon Gallery", 760.0);
+        let cmds = ui.paint(&aethryon_ui::theme::DARK, 760.0, 520.0);
+        std::fs::write(
+            format!("{out}/gallery.json"),
+            aethryon_ui::preview::json(&cmds),
+        )
+        .unwrap();
+    }
+}

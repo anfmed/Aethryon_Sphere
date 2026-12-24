@@ -13,22 +13,30 @@ fn wide(s: &str) -> Vec<u16> {
 }
 mod appearance;
 pub use appearance::{Appearance, system_color, working_set_bytes};
+mod admin;
+mod capture;
 mod copy;
 mod dialogs;
 mod perf;
 mod process;
+mod pty;
 mod services;
 mod shell;
 mod windows;
+pub use admin::{
+    Device, Listing, Volume, devices, recent_events, registry_list, set_service_running, volumes,
+};
+pub use capture::{Screen, capture_screen, clipboard_is_private, clipboard_sequence};
 pub use copy::copy_file;
 pub use dialogs::{pick_file, replace_file};
 pub use perf::{Counters, memory_use};
 pub use process::{Process, end_process, processes};
+pub use pty::Pty;
 pub use services::{Service, services};
 pub use shell::{local_time, open, recycle, user_startup_entries};
 pub use windows::{
     TopWindow, WindowAction, act_on_window, dock_bottom, foreground_window, popup_menu,
-    screen_width_dips, top_windows, undock,
+    screen_width_dips, show_window, top_windows, undock, volume,
 };
 
 /// Text up to the first NUL.

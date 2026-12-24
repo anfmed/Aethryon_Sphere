@@ -1,13 +1,19 @@
 //! Top-level windows of the desktop.
-use std::mem::{size_of, zeroed};
+use std::mem::{size_of, size_of_val, zeroed};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmGetWindowAttribute,
+    DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    KEYEVENTF_KEYUP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, keybd_event,
+};
 use windows_sys::Win32::UI::Shell::{
     ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage,
 };
@@ -141,6 +147,9 @@ pub fn popup_menu(owner: isize, items: &[&str]) -> Option<usize> {
     }
 }
 
+/// Gap around the floating dock, in pixels.
+const MARGIN: i32 = 8;
+
 /// Reserves a strip at the bottom of the primary monitor and moves the window into it.
 pub fn dock_bottom(handle: isize, height: i32) {
     // SAFETY: the structure is fully set up; calls only affect our own window.
@@ -152,19 +161,27 @@ pub fn dock_bottom(handle: isize, height: i32) {
         data.uEdge = ABE_BOTTOM;
         data.rc.right = GetSystemMetrics(SM_CXSCREEN);
         data.rc.bottom = GetSystemMetrics(SM_CYSCREEN);
-        data.rc.top = data.rc.bottom - height;
+        data.rc.top = data.rc.bottom - height - 2 * MARGIN;
         SHAppBarMessage(ABM_QUERYPOS, &mut data);
-        data.rc.top = data.rc.bottom - height;
+        data.rc.top = data.rc.bottom - height - 2 * MARGIN;
         SHAppBarMessage(ABM_SETPOS, &mut data);
         let r = data.rc;
         SetWindowPos(
             data.hWnd,
             HWND_TOPMOST,
-            r.left,
-            r.top,
-            r.right - r.left,
+            r.left + MARGIN,
+            r.top + MARGIN,
+            r.right - r.left - 2 * MARGIN,
             height,
             SWP_NOACTIVATE,
+        );
+        // Rounded corners where Windows supports them (11); ignored elsewhere.
+        let round = DWMWCP_ROUND;
+        DwmSetWindowAttribute(
+            data.hWnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&raw const round).cast(),
+            size_of_val(&round) as u32,
         );
     }
 }
@@ -189,4 +206,29 @@ pub fn screen_width_dips(handle: isize) -> f32 {
         )
     };
     width as f32 * 96.0 / if dpi == 0 { 96.0 } else { dpi as f32 }
+}
+
+/// Hides or shows a window without activating it.
+pub fn show_window(handle: isize, visible: bool) {
+    let command = if visible { SW_SHOWNA } else { SW_HIDE };
+    // SAFETY: fails harmlessly for stale handles.
+    unsafe {
+        if IsWindow(handle as HWND) != 0 {
+            ShowWindowAsync(handle as HWND, command);
+        }
+    }
+}
+
+/// Presses a volume key: -1 quieter, 0 mute, 1 louder.
+pub fn volume(step: i32) {
+    let key = match step {
+        0 => VK_VOLUME_MUTE,
+        s if s < 0 => VK_VOLUME_DOWN,
+        _ => VK_VOLUME_UP,
+    };
+    // SAFETY: synthesises one press and release.
+    unsafe {
+        keybd_event(key as u8, 0, 0, 0);
+        keybd_event(key as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
 }

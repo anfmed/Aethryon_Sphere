@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use aethryon_ui::theme::{CONTROL, SPACE};
-use aethryon_ui::{Action, EditorLine, EditorView, Key, Kind, LINE, Rect, TextBuffer, Ui};
+use aethryon_ui::{Action, EditorLine, EditorView, Icon, Key, Kind, LINE, Rect, TextBuffer, Ui};
 
 use crate::document::Document;
 
@@ -353,20 +353,23 @@ impl Notepad {
             danger: false,
         };
         let tools = [
-            (NEW, "New"),
-            (OPEN, "Open"),
-            (SAVE, "Save"),
-            (SAVE_AS, "Save as"),
-            (UNDO, "Undo"),
-            (REDO, "Redo"),
+            (NEW, Icon::Plus, "New"),
+            (OPEN, Icon::Open, "Open"),
+            (SAVE, Icon::Download, "Save"),
+            (SAVE_AS, Icon::Copy, "Save as"),
+            (UNDO, Icon::Back, "Undo"),
+            (REDO, Icon::Extract, "Redo"),
         ];
-        for (i, (id, label)) in tools.into_iter().enumerate() {
+        let mut x = SPACE;
+        for (id, icon, label) in tools {
+            let w = 42.0 + label.len() as f32 * 6.6;
             ui.add(
                 id,
-                button.clone(),
+                Kind::Tool { icon, text: true },
                 label,
-                Rect::new(SPACE + i as f32 * 80.0, SPACE, 72.0, CONTROL),
+                Rect::new(x, SPACE, w, CONTROL),
             );
+            x += w + 2.0;
         }
         let field = ((width - 5.0 * SPACE - 260.0) / 2.0).max(60.0);
         ui.add(
@@ -530,5 +533,31 @@ mod tests {
         assert!(view.lines.len() <= 10 && view.lines.iter().any(|l| l.caret == Some(0)));
         n.handle(Action::Point(EDITOR, 0, 4, false));
         assert_eq!(n.doc.position(), (n.top, 4));
+    }
+}
+
+#[cfg(test)]
+mod design_preview {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs PREVIEW_DIR"]
+    fn dump() {
+        let Ok(out) = std::env::var("PREVIEW_DIR") else {
+            return;
+        };
+        let mut ui = Ui::default();
+
+        let mut n = Notepad::new(|_, _| Ok(()));
+        n.build(&mut Ui::default(), 760.0, 440.0);
+        n.handle(Action::Typed(EDITOR, "# Aethryon\n\nA lightweight Windows desktop written in Rust.\n\n- Files with tabs, zip and preview\n- System monitor\n- Calculator and Notepad\n".into()));
+        n.build(&mut ui, 760.0, 440.0);
+        ui.frame("Aethryon Notepad", 760.0);
+        let cmds = ui.paint(&aethryon_ui::theme::DARK, 760.0, 480.0);
+        std::fs::write(
+            format!("{out}/notepad.json"),
+            aethryon_ui::preview::json(&cmds),
+        )
+        .unwrap();
     }
 }

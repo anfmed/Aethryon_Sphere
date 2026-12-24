@@ -18,3 +18,6 @@ code has run yet**, so no item is verified until CI and a hands-on try.
   non-Latin scripts; screen readers get only the visible lines.
 - Preview shows the first screen of a text file, without scrolling.
 - Zip cannot read encrypted or non-deflate archives.
+
+## UI redesign (after the batch)
+All windows and the dock moved to the "Aurora" design: written, previewed on Linux, not yet run on Windows.
